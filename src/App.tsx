@@ -121,6 +121,8 @@ type GeneratedRow = {
 
 type SavedSchedule = {
   data: GeneratedRow[];
+  originalData?: GeneratedRow[];
+  skippedDates?: string[];
   startDate: string;
   endDate: string;
   dayOption: DayOption;
@@ -1142,6 +1144,12 @@ export default function App() {
   const [showAdditionalBatches, setShowAdditionalBatches] = useState<boolean>(false);
   const [additionalCourseInputs, setAdditionalCourseInputs] = useState<Record<string, string>>({});
   const [expandedAdditionalCoursePhases, setExpandedAdditionalCoursePhases] = useState<Record<string, boolean>>({});
+  const [isEditingDates, setIsEditingDates] = useState<boolean>(false);
+  const [skippedDates, setSkippedDates] = useState<string[]>([]);
+  const [skipDateDraft, setSkipDateDraft] = useState<string>('');
+  const [weekendShiftOnly, setWeekendShiftOnly] = useState<boolean>(true);
+  const [cascadeDateEdits, setCascadeDateEdits] = useState<boolean>(true);
+  const [originalScheduleSnapshot, setOriginalScheduleSnapshot] = useState<GeneratedRow[]>([]);
 
   const handleApplyDaysToAll = () => {
     if (!phaseDaysPopup) return;
@@ -1386,6 +1394,272 @@ export default function App() {
       }
       return updated;
     });
+  };
+
+  // --- Post-generation Edit Dates & Skip Dates Helpers ---
+  const parseScheduleDateTime = (str: string): Date | null => {
+    if (!str) return null;
+    const cleaned = str.replace(/\s*IST\s*$/i, '').trim();
+    const parsed = parse(cleaned, 'd MMMM yyyy hh:mm a', new Date());
+    return isValid(parsed) ? parsed : null;
+  };
+
+  const formatScheduleDateTime = (date: Date): string =>
+    `${format(date, 'd MMMM yyyy hh:mm a')} IST`;
+
+  const getRowDateStr = (row: GeneratedRow): string => {
+    const dt = parseScheduleDateTime(row.startTime);
+    return dt ? format(dt, 'yyyy-MM-dd') : '';
+  };
+
+  const getDayLinkForEditedDate = (row: GeneratedRow, newDayOfWeek: number): string => {
+    if (!isLiveScheduleRow(row) || row.description === 'FFA Session') return row.sessionLink;
+    const dayLink = blueprint.globalDayLinks?.[newDayOfWeek]?.trim();
+    if (dayLink) return dayLink;
+    if (newDayOfWeek === 6 && blueprint.globalSaturdayLink?.trim()) return blueprint.globalSaturdayLink.trim();
+    if (newDayOfWeek === 0 && blueprint.globalSundayLink?.trim()) return blueprint.globalSundayLink.trim();
+    return row.sessionLink;
+  };
+
+  const applyDateToRow = (row: GeneratedRow, newDateOnly: Date): GeneratedRow => {
+    const oldStart = parseScheduleDateTime(row.startTime);
+    if (!oldStart) return row;
+    const oldEnd = parseScheduleDateTime(row.endTime);
+    const durationMs = oldEnd && oldEnd.getTime() > oldStart.getTime()
+      ? oldEnd.getTime() - oldStart.getTime()
+      : 60 * 60 * 1000;
+
+    const newStart = set(newDateOnly, {
+      hours: oldStart.getHours(),
+      minutes: oldStart.getMinutes(),
+      seconds: 0,
+      milliseconds: 0
+    });
+    const newEnd = new Date(newStart.getTime() + durationMs);
+
+    return {
+      ...row,
+      startTime: formatScheduleDateTime(newStart),
+      endTime: formatScheduleDateTime(newEnd),
+      sessionLink: getDayLinkForEditedDate(row, getDay(newStart))
+    };
+  };
+
+  const getAllowedShiftDays = (rows: GeneratedRow[]): number[] => {
+    if (weekendShiftOnly) return [6, 0];
+    const detected = new Set<number>();
+    rows.forEach(r => {
+      const dt = parseScheduleDateTime(r.startTime);
+      if (dt) detected.add(getDay(dt));
+    });
+    return detected.size > 0 ? Array.from(detected) : [0, 1, 2, 3, 4, 5, 6];
+  };
+
+  const nextValidShiftDate = (startFrom: Date, allowedDays: number[], excludedSet: Set<string>): Date => {
+    let cursor = set(startFrom, { hours: 0, minutes: 0, seconds: 0, milliseconds: 0 });
+    for (let i = 0; i < 730; i++) {
+      const key = format(cursor, 'yyyy-MM-dd');
+      if (allowedDays.includes(getDay(cursor)) && !excludedSet.has(key)) {
+        return cursor;
+      }
+      cursor = addDays(cursor, 1);
+    }
+    return cursor;
+  };
+
+  const persistScheduleEdits = (nextData: GeneratedRow[], nextSkipped: string[], nextOriginal?: GeneratedRow[]) => {
+    setGeneratedSchedule(nextData);
+    setSkippedDates(nextSkipped);
+    const snapshot = nextOriginal ?? (originalScheduleSnapshot.length > 0 ? originalScheduleSnapshot : nextData);
+    if (nextOriginal) setOriginalScheduleSnapshot(nextOriginal);
+    try {
+      const saved = localStorage.getItem('saved_schedule_data');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        localStorage.setItem('saved_schedule_data', JSON.stringify({
+          ...parsed,
+          data: nextData,
+          skippedDates: nextSkipped,
+          originalData: snapshot
+        }));
+      }
+    } catch (e) {
+      console.error('Failed to persist edited schedule dates', e);
+    }
+  };
+
+  const isShiftableLiveRow = (row: GeneratedRow) =>
+    isLiveScheduleRow(row) && row.description !== 'FFA Session';
+
+  const shiftRowsFromIndex = (
+    rows: GeneratedRow[],
+    startIdx: number,
+    anchorDate: Date,
+    excludedDatesList: string[],
+    targetOnlyLive: boolean
+  ): GeneratedRow[] => {
+    const excludedSet = new Set(excludedDatesList);
+    const allowedDays = getAllowedShiftDays(rows.filter(r => !targetOnlyLive || isShiftableLiveRow(r)));
+    const next = [...rows];
+    let cursor = set(anchorDate, { hours: 0, minutes: 0, seconds: 0, milliseconds: 0 });
+
+    for (let i = startIdx; i < next.length; i++) {
+      if (targetOnlyLive && !isShiftableLiveRow(next[i])) continue;
+      const targetDate = nextValidShiftDate(cursor, allowedDays, excludedSet);
+      next[i] = applyDateToRow(next[i], targetDate);
+      cursor = addDays(targetDate, 1);
+    }
+    return next;
+  };
+
+  const applySkippedDatesFromBase = (baseRows: GeneratedRow[], nextSkippedList: string[]): GeneratedRow[] => {
+    if (nextSkippedList.length === 0) return baseRows.map(r => ({ ...r }));
+    const excludedSet = new Set(nextSkippedList);
+    const hasCurriculumLive = baseRows.some(isShiftableLiveRow);
+    const targetOnlyLive = hasCurriculumLive;
+    const allowedDays = getAllowedShiftDays(baseRows.filter(r => !targetOnlyLive || isShiftableLiveRow(r)));
+
+    const next = baseRows.map(r => ({ ...r }));
+    let firstAffectedIdx = -1;
+    let firstAffectedDate: Date | null = null;
+
+    for (let i = 0; i < next.length; i++) {
+      if (targetOnlyLive && !isShiftableLiveRow(next[i])) continue;
+      const dt = parseScheduleDateTime(next[i].startTime);
+      if (dt && excludedSet.has(format(dt, 'yyyy-MM-dd'))) {
+        firstAffectedIdx = i;
+        firstAffectedDate = dt;
+        break;
+      }
+    }
+
+    if (firstAffectedIdx === -1 || !firstAffectedDate) {
+      return next;
+    }
+
+    let cursor = set(firstAffectedDate, { hours: 0, minutes: 0, seconds: 0, milliseconds: 0 });
+    for (let i = firstAffectedIdx; i < next.length; i++) {
+      if (targetOnlyLive && !isShiftableLiveRow(next[i])) continue;
+      const targetDate = nextValidShiftDate(cursor, allowedDays, excludedSet);
+      next[i] = applyDateToRow(next[i], targetDate);
+      cursor = addDays(targetDate, 1);
+    }
+    return next;
+  };
+
+  const sortScheduleChronologically = (rows: GeneratedRow[]): GeneratedRow[] =>
+    [...rows].sort((a, b) => {
+      const da = parseScheduleDateTime(a.startTime)?.getTime() ?? 0;
+      const db = parseScheduleDateTime(b.startTime)?.getTime() ?? 0;
+      return da - db;
+    });
+
+  const handleOpenEditDates = () => {
+    if (!isEditingDates) {
+      if (originalScheduleSnapshot.length === 0 && generatedSchedule.length > 0) {
+        setOriginalScheduleSnapshot(generatedSchedule.map(r => ({ ...r })));
+      }
+      setIsEditingDates(true);
+    } else {
+      const sorted = sortScheduleChronologically(generatedSchedule);
+      persistScheduleEdits(sorted, skippedDates);
+      setIsEditingDates(false);
+    }
+  };
+
+  const handleEditRowDate = (realIndex: number, newDateStr: string) => {
+    if (!newDateStr) return;
+    const newDate = parse(newDateStr, 'yyyy-MM-dd', new Date());
+    if (!isValid(newDate)) return;
+
+    const targetRow = generatedSchedule[realIndex];
+    if (!targetRow) return;
+
+    const targetOnlyLive = isShiftableLiveRow(targetRow);
+    let nextRows = [...generatedSchedule];
+
+    if (cascadeDateEdits) {
+      nextRows[realIndex] = applyDateToRow(targetRow, newDate);
+      const allowedDays = getAllowedShiftDays(nextRows.filter(r => !targetOnlyLive || isShiftableLiveRow(r)));
+      const excludedSet = new Set<string>(skippedDates);
+      let cursor = addDays(set(newDate, { hours: 0, minutes: 0, seconds: 0, milliseconds: 0 }), 1);
+      for (let i = realIndex + 1; i < nextRows.length; i++) {
+        if (targetOnlyLive && !isShiftableLiveRow(nextRows[i])) continue;
+        const nextDt = nextValidShiftDate(cursor, allowedDays, excludedSet);
+        nextRows[i] = applyDateToRow(nextRows[i], nextDt);
+        cursor = addDays(nextDt, 1);
+      }
+    } else {
+      nextRows[realIndex] = applyDateToRow(targetRow, newDate);
+    }
+
+    persistScheduleEdits(nextRows, skippedDates);
+  };
+
+  const handleSkipRowDate = (realIndex: number) => {
+    const row = generatedSchedule[realIndex];
+    if (!row) return;
+    const dateStr = getRowDateStr(row);
+    const dt = parseScheduleDateTime(row.startTime);
+    if (!dateStr || !dt) return;
+
+    const nextSkipped = Array.from(new Set([...skippedDates, dateStr])).sort();
+    const targetOnlyLive = isShiftableLiveRow(row);
+    const nextRows = shiftRowsFromIndex(
+      generatedSchedule,
+      realIndex,
+      addDays(dt, 1),
+      nextSkipped,
+      targetOnlyLive
+    );
+    persistScheduleEdits(sortScheduleChronologically(nextRows), nextSkipped);
+  };
+
+  const handleAddSkipDate = (dateStr?: string) => {
+    const value = (dateStr ?? skipDateDraft).trim();
+    if (!value) return;
+    const parsed = parse(value, 'yyyy-MM-dd', new Date());
+    if (!isValid(parsed)) return;
+
+    const nextSkipped = Array.from(new Set([...skippedDates, value])).sort();
+    setSkipDateDraft('');
+
+    const hasCurriculumLive = generatedSchedule.some(isShiftableLiveRow);
+    const targetOnlyLive = hasCurriculumLive;
+    const firstIdx = generatedSchedule.findIndex(r => {
+      if (targetOnlyLive && !isShiftableLiveRow(r)) return false;
+      return getRowDateStr(r) === value;
+    });
+
+    if (firstIdx !== -1) {
+      const nextRows = shiftRowsFromIndex(
+        generatedSchedule,
+        firstIdx,
+        addDays(parsed, 1),
+        nextSkipped,
+        targetOnlyLive
+      );
+      persistScheduleEdits(sortScheduleChronologically(nextRows), nextSkipped);
+    } else {
+      persistScheduleEdits(generatedSchedule, nextSkipped);
+    }
+  };
+
+  const handleRemoveSkipDate = (dateToRemove: string) => {
+    const nextSkipped = skippedDates.filter(d => d !== dateToRemove);
+    const base = originalScheduleSnapshot.length > 0 ? originalScheduleSnapshot : generatedSchedule;
+    const recalculated = applySkippedDatesFromBase(base, nextSkipped);
+    persistScheduleEdits(sortScheduleChronologically(recalculated), nextSkipped);
+  };
+
+  const handleResetEditedDates = () => {
+    if (originalScheduleSnapshot.length === 0) return;
+    const restored = originalScheduleSnapshot.map(r => ({ ...r }));
+    persistScheduleEdits(restored, [], restored);
+  };
+
+  const handleSortScheduleNow = () => {
+    persistScheduleEdits(sortScheduleChronologically(generatedSchedule), skippedDates);
   };
 
   const syncGlobalBatchesFromInputs = (nextMainRaw: string, nextAdditionalRaw: string) => {
@@ -1943,6 +2217,10 @@ export default function App() {
       }
     ]);
     setGeneratedSchedule([]);
+    setOriginalScheduleSnapshot([]);
+    setSkippedDates([]);
+    setSkipDateDraft('');
+    setIsEditingDates(false);
     setIsGenerated(false);
     setShowClearConfirm(false);
     setIncludeLiveSessions(true);
@@ -2000,6 +2278,9 @@ export default function App() {
         setCustomDays(parsed.customDays);
         setTimeSlots(migratedTimeSlots);
         setGeneratedSchedule(parsed.data);
+        setOriginalScheduleSnapshot(parsed.originalData && parsed.originalData.length > 0 ? parsed.originalData : parsed.data);
+        setSkippedDates(Array.isArray(parsed.skippedDates) ? parsed.skippedDates : []);
+        setIsEditingDates(false);
         setIsGenerated(true);
         setHasSavedData(false);
       } catch (e) {
@@ -2819,12 +3100,19 @@ export default function App() {
     });
 
     console.log("Final schedule generated:", finalSchedule.length);
+    const snapshotCopy = finalSchedule.map(r => ({ ...r }));
     setGeneratedSchedule(finalSchedule);
+    setOriginalScheduleSnapshot(snapshotCopy);
+    setSkippedDates([]);
+    setSkipDateDraft('');
+    setIsEditingDates(false);
     setIsGenerated(true);
     setIsGenerating(false);
 
     const savedData: SavedSchedule = {
       data: finalSchedule,
+      originalData: snapshotCopy,
+      skippedDates: [],
       startDate,
       endDate,
       dayOption,
@@ -4752,7 +5040,25 @@ export default function App() {
                         title="Applied to all live session rows in the preview, copy, and CSV export"
                       />
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handleOpenEditDates}
+                        className={`flex items-center justify-center gap-2 px-5 py-3 rounded-2xl text-xs font-bold transition-all border cursor-pointer ${
+                          isEditingDates
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30 shadow-sm'
+                            : 'bg-white/[0.08] text-slate-200 border-brand-border hover:bg-white/15 hover:-translate-y-0.5'
+                        }`}
+                        title="Edit session dates (Sat & Sun) and skip holiday dates"
+                      >
+                        <CalendarDays size={16} className={isEditingDates ? 'text-emerald-300' : 'text-brand-accent-teal'} />
+                        <span>{isEditingDates ? 'Done Editing Dates' : 'Edit Dates'}</span>
+                        {skippedDates.length > 0 && !isEditingDates && (
+                          <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            {skippedDates.length} skipped
+                          </span>
+                        )}
+                      </button>
                       <button 
                         onClick={copyToClipboard}
                         className="flex items-center justify-center gap-2.5 bg-white/[0.1] text-slate-300 px-5 py-3 rounded-2xl text-xs font-bold hover:bg-white/20 hover:-translate-y-1 hover:shadow-glow-hover active:translate-y-0 transition-all border border-brand-border cursor-pointer"
@@ -4781,37 +5087,156 @@ export default function App() {
                 )}
               </div>
               {isGenerated && generatedSchedule.length > 0 && (
-                <div className="flex items-center gap-2 mb-4 bg-white/[0.03] p-1.5 rounded-2xl border border-brand-border w-fit">
-                  <button
-                    onClick={() => setScheduleCategoryFilter('all')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                      scheduleCategoryFilter === 'all'
-                        ? 'bg-brand-accent-violet text-white shadow-md'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    All ({generatedSchedule.length})
-                  </button>
-                  <button
-                    onClick={() => setScheduleCategoryFilter('live')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                      scheduleCategoryFilter === 'live'
-                        ? 'bg-brand-accent-violet text-white shadow-md'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Live Sessions ({generatedSchedule.filter(i => i.category === 'live-sessions-aig' || customLiveCategories.some(c => c.slug === i.category)).length})
-                  </button>
-                  <button
-                    onClick={() => setScheduleCategoryFilter('qna')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                      scheduleCategoryFilter === 'qna'
-                        ? 'bg-brand-accent-violet text-white shadow-md'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Q&A Sessions ({generatedSchedule.filter(i => i.category.startsWith('qna-sessions') || (!i.category.startsWith('live') && i.category !== 'live-sessions-aig')).length})
-                  </button>
+                <div className="space-y-3 mb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 bg-white/[0.03] p-1.5 rounded-2xl border border-brand-border w-fit">
+                      <button
+                        onClick={() => setScheduleCategoryFilter('all')}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                          scheduleCategoryFilter === 'all'
+                            ? 'bg-brand-accent-violet text-white shadow-md'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        All ({generatedSchedule.length})
+                      </button>
+                      <button
+                        onClick={() => setScheduleCategoryFilter('live')}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                          scheduleCategoryFilter === 'live'
+                            ? 'bg-brand-accent-violet text-white shadow-md'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Live Sessions ({generatedSchedule.filter(i => i.category === 'live-sessions-aig' || customLiveCategories.some(c => c.slug === i.category)).length})
+                      </button>
+                      <button
+                        onClick={() => setScheduleCategoryFilter('qna')}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                          scheduleCategoryFilter === 'qna'
+                            ? 'bg-brand-accent-violet text-white shadow-md'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Q&A Sessions ({generatedSchedule.filter(i => i.category.startsWith('qna-sessions') || (!i.category.startsWith('live') && i.category !== 'live-sessions-aig')).length})
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Inline Edit Dates & Skip Holidays Bar */}
+                  <AnimatePresence>
+                    {isEditingDates && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -8 }}
+                        className="p-4 rounded-2xl bg-brand-accent-violet/[0.08] border border-brand-accent-violet/30 space-y-3"
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <p className="text-xs font-bold text-white flex items-center gap-2">
+                              <CalendarDays size={14} className="text-brand-accent-teal" />
+                              Edit Dates &amp; Skip Days
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              Change any session date inline, or click <span className="text-amber-300 font-semibold">Skip</span> on a row (or add a skip date below) to shift sessions forward automatically.
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={handleSortScheduleNow}
+                              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-slate-200 transition-colors cursor-pointer"
+                            >
+                              Sort by Date
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleResetEditedDates}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 border border-white/10 hover:border-rose-500/30 text-[11px] font-bold text-slate-200 hover:text-rose-200 transition-colors cursor-pointer"
+                            >
+                              <RotateCcw size={12} />
+                              Reset Dates
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col xl:flex-row xl:items-center gap-3 pt-2 border-t border-white/10">
+                          {/* Add Skip Date */}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                              Skip Date:
+                            </span>
+                            <input
+                              type="date"
+                              value={skipDateDraft}
+                              onChange={(e) => setSkipDateDraft(e.target.value)}
+                              className="bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-accent-teal/40 [color-scheme:dark]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleAddSkipDate()}
+                              disabled={!skipDateDraft}
+                              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-500/30 text-amber-200 text-xs font-bold transition-colors cursor-pointer"
+                            >
+                              Skip &amp; Shift
+                            </button>
+                          </div>
+
+                          {/* Shift Options */}
+                          <div className="flex items-center gap-4 flex-wrap xl:ml-auto">
+                            <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-300 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={weekendShiftOnly}
+                                onChange={(e) => setWeekendShiftOnly(e.target.checked)}
+                                className="rounded border-white/20 bg-white/10 text-brand-accent-teal focus:ring-brand-accent-teal/30"
+                              />
+                              Shift onto Sat &amp; Sun only
+                            </label>
+                            <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-300 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={cascadeDateEdits}
+                                onChange={(e) => setCascadeDateEdits(e.target.checked)}
+                                className="rounded border-white/20 bg-white/10 text-brand-accent-violet focus:ring-brand-accent-violet/30"
+                              />
+                              Shift following sessions on edit
+                            </label>
+                          </div>
+                        </div>
+
+                        {/* Active Skipped Dates Chips */}
+                        {skippedDates.length > 0 && (
+                          <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-white/10">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              Skipped:
+                            </span>
+                            {skippedDates.map(d => {
+                              const parsed = parse(d, 'yyyy-MM-dd', new Date());
+                              const label = isValid(parsed) ? format(parsed, 'EEE, d MMM yyyy') : d;
+                              return (
+                                <span
+                                  key={d}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] font-semibold text-amber-200"
+                                >
+                                  <span>{label}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveSkipDate(d)}
+                                    className="text-amber-300/70 hover:text-white transition-colors cursor-pointer"
+                                    title={`Restore ${label}`}
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
               )}
               <div className="flex-1 overflow-hidden border border-brand-border rounded-3xl bg-white/[0.03]">
@@ -4836,16 +5261,18 @@ export default function App() {
                     </div>
                   </div>
                 ) : (() => {
-                  const filteredList = generatedSchedule.filter(item => {
-                    if (scheduleCategoryFilter === 'all') return true;
-                    if (scheduleCategoryFilter === 'live') {
-                      return item.category === 'live-sessions-aig' || customLiveCategories.some(c => c.slug === item.category);
-                    }
-                    if (scheduleCategoryFilter === 'qna') {
-                      return item.category.startsWith('qna-sessions') || (!item.category.startsWith('live') && item.category !== 'live-sessions-aig');
-                    }
-                    return true;
-                  });
+                  const filteredList = generatedSchedule
+                    .map((item, realIndex) => ({ item, realIndex }))
+                    .filter(({ item }) => {
+                      if (scheduleCategoryFilter === 'all') return true;
+                      if (scheduleCategoryFilter === 'live') {
+                        return item.category === 'live-sessions-aig' || customLiveCategories.some(c => c.slug === item.category);
+                      }
+                      if (scheduleCategoryFilter === 'qna') {
+                        return item.category.startsWith('qna-sessions') || (!item.category.startsWith('live') && item.category !== 'live-sessions-aig');
+                      }
+                      return true;
+                    });
                   return filteredList.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center text-center p-12 space-y-6">
                       <div className="space-y-2 max-w-xs">
@@ -4864,16 +5291,22 @@ export default function App() {
                             <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Category</th>
                             <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 min-w-[150px]">Course</th>
                             <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 min-w-[150px]">Batch</th>
-                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Start Time (IST)</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 min-w-[220px]">Start Time (IST)</th>
                             <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">End Time (IST)</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-50">
-                          {filteredList.map((item, index) => {
+                          {filteredList.map(({ item, realIndex }, index) => {
                             const isLive = isLiveScheduleRow(item);
                             const effectiveDesc = getEffectiveDescription(item);
+                            const parsedStart = parseScheduleDateTime(item.startTime);
+                            const dateInputVal = parsedStart ? format(parsedStart, 'yyyy-MM-dd') : '';
+                            const dayShort = parsedStart ? format(parsedStart, 'EEE') : '';
+                            const timeLabel = parsedStart ? format(parsedStart, 'hh:mm a') + ' IST' : '';
+                            const isSat = parsedStart ? getDay(parsedStart) === 6 : false;
+                            const isSun = parsedStart ? getDay(parsedStart) === 0 : false;
                             return (
-                              <tr key={index} className="hover:bg-white/5 transition-colors group">
+                              <tr key={`${realIndex}_${item.title}`} className="hover:bg-white/5 transition-colors group">
                                 <td className="px-5 py-4 text-[11px] font-mono text-slate-500">{index + 1}</td>
                                 <td className="px-5 py-4 min-w-[240px] max-w-[420px]" title={item.title}>
                                   <div className="text-sm font-semibold text-slate-100 leading-snug break-words">
@@ -4894,7 +5327,42 @@ export default function App() {
                                 </td>
                                 <td className="px-5 py-4 text-xs font-mono text-slate-300 min-w-[150px] max-w-[260px] break-words">{item.course}</td>
                                 <td className="px-5 py-4 text-xs font-mono text-slate-300 min-w-[150px] max-w-[260px] break-words">{item.batch}</td>
-                                <td className="px-5 py-4 text-sm font-medium text-slate-500 whitespace-nowrap">{item.startTime}</td>
+                                <td className="px-5 py-4 text-sm font-medium text-slate-500 whitespace-nowrap">
+                                  {isEditingDates && parsedStart ? (
+                                    <div className="flex flex-col gap-1.5">
+                                      <div className="flex items-center gap-1.5">
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                            isSat
+                                              ? 'bg-brand-accent-teal/20 text-brand-accent-teal'
+                                              : isSun
+                                              ? 'bg-brand-accent-violet/25 text-violet-200'
+                                              : 'bg-white/10 text-slate-300'
+                                          }`}
+                                        >
+                                          {dayShort}
+                                        </span>
+                                        <input
+                                          type="date"
+                                          value={dateInputVal}
+                                          onChange={(e) => handleEditRowDate(realIndex, e.target.value)}
+                                          className="bg-black/40 border border-white/15 rounded-lg px-2 py-1 text-xs font-semibold text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-accent-teal/40 [color-scheme:dark]"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSkipRowDate(realIndex)}
+                                          className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-[10px] font-bold text-amber-200 transition-colors cursor-pointer"
+                                          title={`Skip ${format(parsedStart, 'EEE, d MMM yyyy')} and shift sessions forward`}
+                                        >
+                                          Skip
+                                        </button>
+                                      </div>
+                                      <span className="text-[11px] font-mono text-slate-400">{timeLabel}</span>
+                                    </div>
+                                  ) : (
+                                    item.startTime
+                                  )}
+                                </td>
                                 <td className="px-5 py-4 text-sm font-medium text-slate-500 whitespace-nowrap">{item.endTime}</td>
                               </tr>
                             );
