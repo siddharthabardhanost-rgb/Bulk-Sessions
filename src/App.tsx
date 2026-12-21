@@ -1233,6 +1233,21 @@ export default function App() {
     [liveBatches, mainBatch]
   );
 
+  const duplicateBatchIds = React.useMemo(() => {
+    const seen = new Set<string>();
+    const mainClean = mainBatchInput.trim();
+    if (mainClean) seen.add(mainClean);
+    const dupes = new Set<string>();
+    parseIdList(additionalBatchesInput).forEach(id => {
+      if (seen.has(id)) {
+        dupes.add(id);
+      } else {
+        seen.add(id);
+      }
+    });
+    return Array.from(dupes);
+  }, [mainBatchInput, additionalBatchesInput]);
+
   const currentActiveBatches = Array.from(new Set([
     ...recentBatches,
     ...timeSlots.flatMap(s => s.batch.filter(b => b.trim() !== '')),
@@ -1816,6 +1831,16 @@ export default function App() {
       return next;
     });
     updatePhaseAdditionalCourseIds(phaseId, '');
+  };
+
+  const removePhaseAdditionalCourseIdAt = (phaseId: string, currentExtras: string[], removeIndex: number) => {
+    const nextExtras = currentExtras.filter((_, idx) => idx !== removeIndex);
+    setAdditionalCourseInputs(prev => {
+      const next = { ...prev };
+      delete next[phaseId];
+      return next;
+    });
+    updatePhaseAdditionalCourseIds(phaseId, nextExtras.join(', '));
   };
 
   const updateBlueprintBatchId = (batch: string, phaseId: string, courseId: string) => {
@@ -2785,15 +2810,18 @@ export default function App() {
       const missingMappings: string[] = [];
       phasesWithSessions.forEach(phase => {
         const resolvedIds = resolvePhaseCourseIds(phase, liveBatches, blueprint.batchPhaseIds);
-        const missingForPhase = liveBatches.filter((_, idx) => !resolvedIds[idx]);
-        if (missingForPhase.length > 0) {
-          missingMappings.push(`${phase.name} (missing for: ${missingForPhase.join(', ')})`);
+        const extraIds = additionalBatches.length > 0
+          ? resolvedIds.slice(1).filter(Boolean)
+          : parseIdList(phase.courseId || '').slice(1);
+        const combinedCount = [resolvedIds[0] || '', ...extraIds].filter(Boolean).length;
+        if (combinedCount === 0) {
+          missingMappings.push(phase.name);
         }
       });
 
       if (missingMappings.length > 0) {
         setLiveValidationError(
-          `Please add Course IDs for every active batch (${liveBatches.length} required per phase). Incomplete phases: ${missingMappings.join('; ')}.`
+          `Please add at least 1 Course ID for each phase with sessions. Missing for: ${missingMappings.join(', ')}.`
         );
         setIsGenerating(false);
         return;
@@ -3693,6 +3721,16 @@ export default function App() {
                                   placeholder="Paste additional batch IDs separated by commas, semicolons, or new lines (e.g. batch_id_2, batch_id_3)"
                                   className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-brand-accent-teal/30 focus:border-brand-accent-teal/60 transition-all text-slate-200 placeholder:text-slate-500 resize-y"
                                 />
+                                {duplicateBatchIds.length > 0 && (
+                                  <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-200">
+                                    <AlertCircle size={13} className="text-amber-400 shrink-0 mt-0.5" />
+                                    <p className="leading-snug">
+                                      Duplicate Batch ID{duplicateBatchIds.length === 1 ? '' : 's'} ignored:{' '}
+                                      <span className="font-mono font-semibold break-all">{duplicateBatchIds.join(', ')}</span>
+                                      . Paste different Batch IDs to add more.
+                                    </p>
+                                  </div>
+                                )}
                                 {additionalBatches.length > 0 && (
                                   <div className="flex flex-wrap gap-1.5">
                                     {additionalBatches.map((batch, idx) => (
@@ -3936,9 +3974,7 @@ export default function App() {
                           Phase-Wise Course ID Mapping
                         </h3>
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          {additionalBatches.length > 0
-                            ? `Enter the Main Course ID and paste ${additionalBatches.length} additional Course ID${additionalBatches.length === 1 ? '' : 's'} per phase. All IDs are joined with a comma and space (, ) in a single CSV cell.`
-                            : 'Enter the Main Course ID for each phase. Use "+ Add Additional Course IDs" whenever you need to paste extra Course IDs.'}
+                          Enter 1 Course ID per phase (shared across batches), or click &ldquo;+ Add Additional Course IDs&rdquo; on any phase to include more separated by comma and space (<code className="font-mono text-slate-300">, </code>).
                         </p>
                       </div>
                       {liveBatches.length > 0 && blueprint.phases.length > 0 && (
@@ -3970,21 +4006,19 @@ export default function App() {
                               ? additionalCourseInputs[phase.id]
                               : extraResolvedIds.filter(Boolean).join(', ');
                           const isAdditionalOpen =
-                            additionalBatches.length > 0 ||
                             Boolean(expandedAdditionalCoursePhases[phase.id]) ||
                             extraResolvedIds.filter(Boolean).length > 0;
-                          const mappedCount = resolvedIds.filter(Boolean).length;
-                          const isComplete = mappedCount === liveBatches.length;
                           const previewCourseIds = [
                             mainCourseVal,
                             ...extraResolvedIds.filter(Boolean)
                           ].filter(Boolean);
+                          const hasAtLeastOneCourseId = previewCourseIds.length > 0;
 
                           return (
                             <div
                               key={phase.id}
                               className={`space-y-3 bg-white/[0.03] p-4 rounded-2xl border transition-colors ${
-                                isComplete ? 'border-emerald-500/25' : 'border-amber-500/30'
+                                hasAtLeastOneCourseId ? 'border-emerald-500/25' : 'border-amber-500/30'
                               }`}
                             >
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -3999,14 +4033,14 @@ export default function App() {
                                 </div>
                                 <span
                                   className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border shrink-0 ${
-                                    isComplete
+                                    hasAtLeastOneCourseId
                                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                                       : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                                   }`}
                                 >
-                                  {liveBatches.length === 1
-                                    ? (isComplete ? 'Main Course ID set' : 'Main Course ID missing')
-                                    : `${mappedCount} / ${liveBatches.length} batches mapped`}
+                                  {hasAtLeastOneCourseId
+                                    ? `${previewCourseIds.length} Course ID${previewCourseIds.length === 1 ? '' : 's'} set`
+                                    : 'Course ID missing'}
                                 </span>
                               </div>
 
@@ -4024,30 +4058,28 @@ export default function App() {
                                       </span>
                                     )}
                                   </label>
-                                  {additionalBatches.length === 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedAdditionalCoursePhases(prev => ({
-                                          ...prev,
-                                          [phase.id]: !prev[phase.id]
-                                        }))
-                                      }
-                                      className="inline-flex items-center gap-1 text-[10px] font-bold text-brand-accent-teal hover:text-white transition-colors cursor-pointer"
-                                    >
-                                      {isAdditionalOpen && extraResolvedIds.filter(Boolean).length === 0 ? (
-                                        <>
-                                          <X size={11} />
-                                          Hide Additional
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Plus size={11} />
-                                          Add Additional Course IDs
-                                        </>
-                                      )}
-                                    </button>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedAdditionalCoursePhases(prev => ({
+                                        ...prev,
+                                        [phase.id]: !isAdditionalOpen
+                                      }))
+                                    }
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold text-brand-accent-teal hover:text-white transition-colors cursor-pointer"
+                                  >
+                                    {isAdditionalOpen && extraResolvedIds.filter(Boolean).length === 0 ? (
+                                      <>
+                                        <X size={11} />
+                                        Hide Additional
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Plus size={11} />
+                                        Add Additional Course IDs (Optional)
+                                      </>
+                                    )}
+                                  </button>
                                 </div>
                                 <input
                                   type="text"
@@ -4055,7 +4087,7 @@ export default function App() {
                                   onChange={(e) => updatePhaseMainCourseId(phase.id, e.target.value)}
                                   placeholder={`Enter main Course ID for ${phase.name}`}
                                   className={`w-full bg-white/5 border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-4 transition-all text-slate-200 placeholder:text-slate-500 shadow-sm ${
-                                    !mainCourseVal
+                                    !hasAtLeastOneCourseId
                                       ? 'border-amber-500/40 focus:ring-amber-500/15 focus:border-amber-400'
                                       : 'border-brand-border focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50'
                                   }`}
@@ -4067,7 +4099,7 @@ export default function App() {
                                 <div className="space-y-3 p-3.5 rounded-xl bg-black/25 border border-brand-accent-teal/25">
                                   <div className="flex items-center justify-between gap-2">
                                     <label className="text-[10px] text-brand-accent-teal uppercase font-bold tracking-wide">
-                                      Additional Course IDs{additionalBatches.length > 0 ? ` (${additionalBatches.length} needed)` : ' (Optional)'}
+                                      Additional Course IDs (Optional)
                                     </label>
                                     {extraResolvedIds.filter(Boolean).length > 0 && (
                                       <button
@@ -4093,17 +4125,43 @@ export default function App() {
                                     }}
                                     placeholder={
                                       additionalBatches.length > 0
-                                        ? `Paste additional Course IDs separated by commas or new lines (e.g. ${additionalBatches.map((_, i) => `course_id_${i + 2}`).join(', ')})`
+                                        ? `Optional: paste additional Course IDs separated by commas or new lines (e.g. ${additionalBatches.map((_, i) => `course_id_${i + 2}`).join(', ')})`
                                         : 'Paste additional Course IDs separated by commas, semicolons, or new lines'
                                     }
                                     className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-accent-teal/30 focus:border-brand-accent-teal/60 transition-all resize-y"
                                   />
 
+                                  {/* Removable Additional Course ID Chips */}
+                                  {(() => {
+                                    const nonEmptyExtras = extraResolvedIds.filter(Boolean);
+                                    if (nonEmptyExtras.length === 0) return null;
+                                    return (
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {nonEmptyExtras.map((cid, idx) => (
+                                          <span
+                                            key={`${phase.id}_extra_chip_${idx}_${cid}`}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-accent-teal/15 border border-brand-accent-teal/30 text-[11px] font-mono text-slate-100"
+                                          >
+                                            <span className="text-[10px] text-brand-accent-teal font-bold">#{idx + 2}</span>
+                                            <span className="break-all">{cid}</span>
+                                            <button
+                                              type="button"
+                                              onClick={() => removePhaseAdditionalCourseIdAt(phase.id, nonEmptyExtras, idx)}
+                                              className="ml-0.5 p-0.5 rounded text-rose-300/80 hover:text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
+                                              title={`Delete Course ID ${cid}`}
+                                            >
+                                              <Trash2 size={11} />
+                                            </button>
+                                          </span>
+                                        ))}
+                                      </div>
+                                    );
+                                  })()}
+
                                   {additionalBatches.length > 0 ? (
                                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                                       {additionalBatches.map((batch, idx) => {
                                         const cellVal = resolvedIds[idx + 1] ?? '';
-                                        const isMissing = !cellVal;
                                         return (
                                           <div key={`${phase.id}_${batch}`} className="space-y-1">
                                             <label
@@ -4113,17 +4171,25 @@ export default function App() {
                                               <span className="text-brand-accent-teal font-mono shrink-0">#{idx + 2}</span>
                                               <span className="truncate">{batch}</span>
                                             </label>
-                                            <input
-                                              type="text"
-                                              value={cellVal}
-                                              onChange={(e) => updatePhaseCourseIdForBatch(batch, phase.id, e.target.value)}
-                                              placeholder={`Course ID for ${batch}`}
-                                              className={`w-full bg-white/5 border rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 transition-all text-slate-200 placeholder:text-slate-500 ${
-                                                isMissing
-                                                  ? 'border-amber-500/40 focus:ring-amber-500/15 focus:border-amber-400'
-                                                  : 'border-brand-border focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50'
-                                              }`}
-                                            />
+                                            <div className="flex items-center gap-1.5">
+                                              <input
+                                                type="text"
+                                                value={cellVal}
+                                                onChange={(e) => updatePhaseCourseIdForBatch(batch, phase.id, e.target.value)}
+                                                placeholder="Optional (leave blank if shared)"
+                                                className="w-full min-w-0 bg-white/5 border border-brand-border rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50 transition-all text-slate-200 placeholder:text-slate-500"
+                                              />
+                                              {cellVal && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => updatePhaseCourseIdForBatch(batch, phase.id, '')}
+                                                  className="shrink-0 p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/25 text-rose-300 hover:text-rose-200 transition-colors cursor-pointer"
+                                                  title={`Delete Course ID for ${batch}`}
+                                                >
+                                                  <Trash2 size={13} />
+                                                </button>
+                                              )}
+                                            </div>
                                           </div>
                                         );
                                       })}
