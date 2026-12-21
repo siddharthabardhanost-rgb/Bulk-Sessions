@@ -256,7 +256,10 @@ import {
   getSynchronizedCourseIDs,
   CurriculumPhase,
   CurriculumSession,
-  resolveLiveSessionLink
+  resolveLiveSessionLink,
+  parseIdList,
+  resolvePhaseCourseIds,
+  PRESET_INSTRUCTORS
 } from './lib/curriculum';
 import { parseCurriculumFromImage } from './lib/gemini';
 
@@ -423,10 +426,114 @@ const CustomDatePicker = ({
   );
 };
 
-const SortableSession = ({ session, phaseId, onRename, onDelete }: { 
-  key?: string;
+const InstructorSelect = ({
+  value,
+  onChange,
+  className = '',
+  allowInherit = false,
+  inheritLabel = 'Use Global Instructor'
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  className?: string;
+  allowInherit?: boolean;
+  inheritLabel?: string;
+}) => {
+  const [isCustom, setIsCustom] = useState(() => {
+    if (!value) return false;
+    return !PRESET_INSTRUCTORS.some(p => p.id === value);
+  });
+
+  useEffect(() => {
+    if (value && !PRESET_INSTRUCTORS.some(p => p.id === value)) {
+      setIsCustom(true);
+    } else if (PRESET_INSTRUCTORS.some(p => p.id === value) || !value) {
+      setIsCustom(false);
+    }
+  }, [value]);
+
+  const currentPreset = PRESET_INSTRUCTORS.find(p => p.id === value);
+
+  return (
+    <div className={`space-y-1.5 ${className}`}>
+      <select
+        value={isCustom ? '__custom__' : (value || '')}
+        onChange={(e) => {
+          const val = e.target.value;
+          if (val === '__custom__') {
+            setIsCustom(true);
+          } else {
+            setIsCustom(false);
+            onChange(val);
+          }
+        }}
+        className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-4 focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50 transition-all text-slate-200 shadow-sm cursor-pointer"
+      >
+        {allowInherit ? (
+          <option value="" className="bg-slate-900 text-slate-400">
+            -- {inheritLabel} --
+          </option>
+        ) : (
+          <option value="" className="bg-slate-900 text-slate-400">
+            -- Select Instructor --
+          </option>
+        )}
+        {PRESET_INSTRUCTORS.map(preset => (
+          <option key={preset.id} value={preset.id} className="bg-slate-900 text-slate-100 font-medium">
+            {preset.name}
+          </option>
+        ))}
+        <option value="__custom__" className="bg-slate-900 text-brand-accent-teal font-medium">
+          + Enter Custom Instructor ID...
+        </option>
+      </select>
+
+      {/* When Team AI Career accelerator is selected */}
+      {currentPreset && !isCustom && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[10px]">
+          <span className="font-semibold text-emerald-400">CSV Column Value:</span>
+          <code className="font-mono text-emerald-300 font-bold truncate select-all">{currentPreset.id}</code>
+        </div>
+      )}
+
+      {/* When custom ID is entered */}
+      {isCustom && (
+        <div className="flex items-center gap-1.5 pt-0.5">
+          <input
+            type="text"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder="Paste or enter custom Instructor ID..."
+            className="flex-1 bg-white/5 border border-brand-border rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-accent-violet/50"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setIsCustom(false);
+              onChange(PRESET_INSTRUCTORS[0].id);
+            }}
+            className="px-2 py-1 bg-white/10 hover:bg-white/20 text-slate-300 rounded text-[10px] font-bold shrink-0 transition-colors cursor-pointer"
+            title="Switch back to Team AI Career accelerator preset"
+          >
+            Use Preset
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const SortableSession = ({ 
+  session, 
+  phaseId, 
+  sessionIndex,
+  onRename, 
+  onDelete
+}: { 
+  key?: React.Key;
   session: CurriculumSession; 
   phaseId: string;
+  sessionIndex?: number;
   onRename: (phaseId: string, sessionId: string, newTitle: string) => void;
   onDelete: (phaseId: string, sessionId: string) => void;
 }) => {
@@ -453,30 +560,62 @@ const SortableSession = ({ session, phaseId, onRename, onDelete }: {
     <div
       ref={setNodeRef}
       style={style}
-      className="group flex items-center gap-3 bg-white/5 border border-brand-border rounded-xl p-2 hover:border-brand-accent-teal/40 transition-all shadow-sm"
+      className="group flex flex-col gap-2 bg-white/[0.04] border border-white/10 hover:border-brand-accent-teal/40 rounded-xl p-2.5 transition-all shadow-sm"
     >
-      <div {...attributes} {...listeners} className="cursor-grab active:cursor-grabbing text-slate-500 hover:text-slate-400 p-1">
-        <Map size={14} />
+      {/* Top Row: Drag Handle, Session # badge, Full-Width Visible Title Input, Delete Button */}
+      <div className="flex items-center gap-2 w-full">
+        <div 
+          {...attributes} 
+          {...listeners} 
+          className="cursor-grab active:cursor-grabbing text-slate-500 hover:text-slate-300 p-1 -ml-1 shrink-0 touch-none"
+          title="Drag to reorder session"
+        >
+          <GripVertical size={14} />
+        </div>
+        {typeof sessionIndex === 'number' && (
+          <span className="text-[10px] font-mono font-bold text-slate-400 bg-white/5 px-1.5 py-0.5 rounded border border-white/10 shrink-0">
+            #{sessionIndex + 1}
+          </span>
+        )}
+        <div className="flex-1 min-w-0">
+          <input
+            type="text"
+            value={session.title}
+            onChange={(e) => onRename(phaseId, session.id, e.target.value)}
+            onPointerDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === ' ' || e.key === 'Enter') e.stopPropagation();
+            }}
+            className="w-full bg-black/30 hover:bg-black/50 focus:bg-black/70 border border-white/10 focus:border-brand-accent-teal/70 text-xs font-semibold text-slate-100 placeholder:text-slate-500 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand-accent-teal/40 transition-all leading-normal"
+            placeholder="Enter session name..."
+            title={session.title || 'Untitled Session'}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => onDelete(phaseId, session.id)}
+          className="opacity-60 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-all shrink-0 cursor-pointer"
+          title="Delete session"
+        >
+          <Trash2 size={13} />
+        </button>
       </div>
-      <input
-        type="text"
-        value={session.title}
-        onChange={(e) => onRename(phaseId, session.id, e.target.value)}
-        className="flex-1 min-w-0 bg-transparent border-none text-xs font-semibold text-slate-200 focus:outline-none focus:ring-0 p-0 text-ellipsis"
-        placeholder="Session Title..."
-      />
-      <button
-        onClick={() => onDelete(phaseId, session.id)}
-        className="opacity-0 group-hover:opacity-100 p-1.5 text-slate-400 hover:text-rose-400 transition-all"
-      >
-        <Trash2 size={14} />
-      </button>
     </div>
   );
 };
 
-const SortablePhase = ({ phase, onRenameSession, onDeleteSession, onAddSession, onDeletePhase, onRenamePhase, onUpdatePhase, onUpdatePhaseTiming }: { 
-  key?: string;
+const SortablePhase = ({ 
+  phase, 
+  onRenameSession, 
+  onDeleteSession, 
+  onAddSession, 
+  onDeletePhase, 
+  onRenamePhase, 
+  onUpdatePhase, 
+  onUpdatePhaseTiming,
+  onOpenDaysPopup
+}: { 
+  key?: React.Key;
   phase: CurriculumPhase;
   onRenameSession: (phaseId: string, sessionId: string, newTitle: string) => void;
   onDeleteSession: (phaseId: string, sessionId: string) => void;
@@ -484,7 +623,8 @@ const SortablePhase = ({ phase, onRenameSession, onDeleteSession, onAddSession, 
   onDeletePhase: (phaseId: string) => void;
   onRenamePhase: (phaseId: string, newName: string) => void;
   onUpdatePhase: (phaseId: string, updates: Partial<CurriculumPhase>) => void;
-  onUpdatePhaseTiming?: (phaseId: string, dayValue: number, key: 'startTime' | 'endTime', value: string) => void;
+  onUpdatePhaseTiming?: (phaseId: string, dayValue: number, key: 'startTime' | 'endTime', value: string, isPeriodChange?: boolean) => void;
+  onOpenDaysPopup?: (phaseId: string, days: number[]) => void;
 }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ 
     id: phase.id,
@@ -535,8 +675,6 @@ const SortablePhase = ({ phase, onRenameSession, onDeleteSession, onAddSession, 
           </button>
           <button
             onClick={() => {
-              // Removed window.confirm due to iframe restrictions. 
-              // A better approach would be an inline confirm state, but this works for now.
               onDeletePhase(phase.id);
             }}
             className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
@@ -547,33 +685,51 @@ const SortablePhase = ({ phase, onRenameSession, onDeleteSession, onAddSession, 
       </div>
       
       <div className="flex flex-col gap-2 bg-black/20 p-2 rounded-xl border border-white/5">
-        <div className="flex items-center gap-2">
-          <label className="text-[10px] text-slate-400 uppercase font-bold w-12 shrink-0">Day</label>
-          <div className="flex flex-wrap gap-1 flex-1">
-            {[{l:'S',v:0}, {l:'M',v:1}, {l:'T',v:2}, {l:'W',v:3}, {l:'T',v:4}, {l:'F',v:5}, {l:'S',v:6}].map(d => {
-              const isActive = phase.daysOfWeek?.includes(d.v) || (phase.daysOfWeek === undefined && phase.dayOfWeek === d.v);
-              return (
-                <button
-                  key={d.v}
-                  onClick={() => {
-                    let current = phase.daysOfWeek;
-                    if (!current) {
-                      current = (phase.dayOfWeek !== undefined && phase.dayOfWeek !== 'all') ? [phase.dayOfWeek] : [];
-                    }
-                    if (current.includes(d.v)) {
-                      onUpdatePhase(phase.id, { daysOfWeek: current.filter(x => x !== d.v), dayOfWeek: 'all' });
-                    } else {
-                      onUpdatePhase(phase.id, { daysOfWeek: [...current, d.v], dayOfWeek: 'all' });
-                    }
-                  }}
-                  className={`w-6 h-6 rounded-md text-[10px] font-bold flex items-center justify-center transition-colors ${isActive ? 'bg-brand-accent-violet text-white' : 'bg-white/5 text-slate-400 hover:bg-white/10'}`}
-                >
-                  {d.l}
-                </button>
-              );
-            })}
-            {((!phase.daysOfWeek || phase.daysOfWeek.length === 0) && (phase.dayOfWeek === undefined || phase.dayOfWeek === 'all')) && <span className="text-[10px] text-slate-500 ml-1 leading-6 italic">Any</span>}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <label className="text-[10px] text-slate-400 uppercase font-bold w-12 shrink-0">Day</label>
+            <div className="flex flex-wrap gap-1 flex-1">
+              {[{l:'S',v:0}, {l:'M',v:1}, {l:'T',v:2}, {l:'W',v:3}, {l:'T',v:4}, {l:'F',v:5}, {l:'S',v:6}].map(d => {
+                const isActive = phase.daysOfWeek?.includes(d.v) || (phase.daysOfWeek === undefined && phase.dayOfWeek === d.v);
+                return (
+                  <button
+                    key={d.v}
+                    onClick={() => {
+                      let current = phase.daysOfWeek;
+                      if (!current) {
+                        current = (phase.dayOfWeek !== undefined && phase.dayOfWeek !== 'all') ? [phase.dayOfWeek] : [];
+                      }
+                      let newDays = current.includes(d.v) ? current.filter(x => x !== d.v) : [...current, d.v];
+                      onUpdatePhase(phase.id, { daysOfWeek: newDays, dayOfWeek: 'all' });
+                      if (onOpenDaysPopup) {
+                        onOpenDaysPopup(phase.id, newDays);
+                      }
+                    }}
+                    className={`w-6 h-6 rounded-md text-[10px] font-bold flex items-center justify-center transition-colors ${isActive ? 'bg-brand-accent-violet text-white' : 'bg-white/5 text-slate-400 hover:bg-white/10'}`}
+                  >
+                    {d.l}
+                  </button>
+                );
+              })}
+              {((!phase.daysOfWeek || phase.daysOfWeek.length === 0) && (phase.dayOfWeek === undefined || phase.dayOfWeek === 'all')) && <span className="text-[10px] text-slate-500 ml-1 leading-6 italic">Any</span>}
+            </div>
           </div>
+          {onOpenDaysPopup && (
+            <button
+              type="button"
+              onClick={() => {
+                let current = phase.daysOfWeek;
+                if (!current) {
+                  current = (phase.dayOfWeek !== undefined && phase.dayOfWeek !== 'all') ? [phase.dayOfWeek] : [];
+                }
+                onOpenDaysPopup(phase.id, current);
+              }}
+              className="text-[9px] font-bold text-brand-accent-teal hover:underline cursor-pointer"
+              title="Apply active days to all phases"
+            >
+              Apply to All Phases
+            </button>
+          )}
         </div>
         {(() => {
           const activeDays = phase.daysOfWeek && phase.daysOfWeek.length > 0 
@@ -597,11 +753,16 @@ const SortablePhase = ({ phase, onRenameSession, onDeleteSession, onAddSession, 
                             value={st || '00:00'} 
                             onChange={(val) => {
                               if (onUpdatePhaseTiming) {
-                                onUpdatePhaseTiming(phase.id, dayVal, 'startTime', val);
+                                onUpdatePhaseTiming(phase.id, dayVal, 'startTime', val, false);
                               } else {
                                 onUpdatePhase(phase.id, { dayTimes: { ...(phase.dayTimes || {}), [dayVal]: { startTime: val, endTime: et } } });
                               }
                             }} 
+                            onPeriodChange={(val) => {
+                              if (onUpdatePhaseTiming) {
+                                onUpdatePhaseTiming(phase.id, dayVal, 'startTime', val, true);
+                              }
+                            }}
                           />
                         </div>
                         <span className="hidden 2xl:block text-[10px] text-slate-500">-</span>
@@ -610,11 +771,16 @@ const SortablePhase = ({ phase, onRenameSession, onDeleteSession, onAddSession, 
                             value={et || '00:00'} 
                             onChange={(val) => {
                               if (onUpdatePhaseTiming) {
-                                onUpdatePhaseTiming(phase.id, dayVal, 'endTime', val);
+                                onUpdatePhaseTiming(phase.id, dayVal, 'endTime', val, false);
                               } else {
                                 onUpdatePhase(phase.id, { dayTimes: { ...(phase.dayTimes || {}), [dayVal]: { startTime: st, endTime: val } } });
                               }
                             }} 
+                            onPeriodChange={(val) => {
+                              if (onUpdatePhaseTiming) {
+                                onUpdatePhaseTiming(phase.id, dayVal, 'endTime', val, true);
+                              }
+                            }}
                           />
                         </div>
                       </div>
@@ -640,34 +806,41 @@ const SortablePhase = ({ phase, onRenameSession, onDeleteSession, onAddSession, 
         {/* Phase Meta Data */}
         <div className="flex flex-col gap-2 mt-2 pt-2 border-t border-white/10">
           <div className="flex items-center gap-2">
-            <label className="text-[10px] text-slate-400 uppercase font-bold w-16 shrink-0">Instructor IDs</label>
-            <input 
-              type="text" 
-              value={(phase.instructors || []).join(', ')}
-              onChange={(e) => onUpdatePhase(phase.id, { instructors: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })}
-              placeholder="Instructor ID"
-              className="flex-1 bg-white/5 border border-brand-border rounded-lg px-2 py-1 text-[10px] font-semibold text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-accent-violet/50"
-              onPointerDown={(e) => e.stopPropagation()}
-            />
+            <label className="text-[10px] text-slate-400 uppercase font-bold w-16 shrink-0">Instructor</label>
+            <div className="flex-1 min-w-0" onPointerDown={(e) => e.stopPropagation()}>
+              <InstructorSelect 
+                value={(phase.instructors || [])[0] || ''}
+                onChange={(val) => onUpdatePhase(phase.id, { instructors: val ? [val] : [] })}
+                allowInherit={true}
+                inheritLabel="Use Global Instructor"
+              />
+            </div>
           </div>
-
         </div>
       </div>
       
       <SortableContext items={phase.sessions.map(s => s.id)} strategy={verticalListSortingStrategy}>
-        <div className="space-y-2">
-          {phase.sessions.map(session => (
+        <div className="space-y-2.5 max-h-[420px] overflow-y-auto custom-scrollbar pr-1">
+          {phase.sessions.map((session, sIdx) => (
             <SortableSession 
               key={session.id} 
               session={session} 
+              sessionIndex={sIdx}
               phaseId={phase.id}
               onRename={onRenameSession}
               onDelete={onDeleteSession}
             />
           ))}
           {phase.sessions.length === 0 && (
-            <div className="text-center py-4 border border-dashed border-brand-border rounded-xl">
-              <p className="text-[10px] text-slate-400 font-medium italic">No sessions in this phase</p>
+            <div className="text-center py-6 border border-dashed border-brand-border rounded-xl bg-white/[0.02]">
+              <p className="text-xs text-slate-400 font-medium">No sessions in this phase</p>
+              <button
+                type="button"
+                onClick={() => onAddSession(phase.id)}
+                className="mt-2 text-[10px] font-bold text-brand-accent-teal hover:underline cursor-pointer"
+              >
+                + Add First Session
+              </button>
             </div>
           )}
         </div>
@@ -715,7 +888,7 @@ function parseCSV(text: string): string[][] {
   return lines.filter(r => r.length > 0 && r.some(cell => cell !== ''));
 }
 
-const TimeInput12h = ({ value, onChange, label }: { value: string, onChange: (val: string) => void, label?: string }) => {
+const TimeInput12h = ({ value, onChange, label, onPeriodChange }: { value: string, onChange: (val: string) => void, label?: string, onPeriodChange?: (val: string) => void }) => {
     const [h24, m] = value.split(':').map(Number);
     const period = h24 >= 12 ? 'PM' : 'AM';
     const h12 = h24 % 12 || 12;
@@ -743,7 +916,9 @@ const TimeInput12h = ({ value, onChange, label }: { value: string, onChange: (va
       let newH24 = newH12;
       if (newPeriod === 'PM' && newH12 < 12) newH24 += 12;
       if (newPeriod === 'AM' && newH12 === 12) newH24 = 0;
-      onChange(`${newH24.toString().padStart(2, '0')}:${newM.toString().padStart(2, '0')}`);
+      const newVal = `${newH24.toString().padStart(2, '0')}:${newM.toString().padStart(2, '0')}`;
+      onChange(newVal);
+      return newVal;
     };
 
     return (
@@ -829,7 +1004,11 @@ const TimeInput12h = ({ value, onChange, label }: { value: string, onChange: (va
 
           <button 
             type="button"
-            onClick={() => updateTime(h12, m, period === 'AM' ? 'PM' : 'AM')}
+            onClick={() => {
+              const nextPeriod = period === 'AM' ? 'PM' : 'AM';
+              const newVal = updateTime(h12, m, nextPeriod);
+              if (onPeriodChange) onPeriodChange(newVal);
+            }}
             className="ml-1 px-2.5 py-1 bg-white/[0.1] rounded-lg text-[10px] font-bold text-slate-500 hover:bg-gradient-to-r from-brand-accent-violet to-brand-accent-teal border-none shadow-glow text-white hover:text-white transition-all uppercase tracking-tight"
           >
             {period}
@@ -837,7 +1016,7 @@ const TimeInput12h = ({ value, onChange, label }: { value: string, onChange: (va
         </div>
       </div>
     );
-  };
+};
 
 export default function App() {
   // State
@@ -949,6 +1128,37 @@ export default function App() {
     key: 'startTime' | 'endTime';
   } | null>(null);
 
+  const [phaseDaysPopup, setPhaseDaysPopup] = useState<{
+    isOpen: boolean;
+    phaseId: string;
+    days: number[];
+  } | null>(null);
+
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const [csvSuccess, setCsvSuccess] = useState<string | null>(null);
+  const [liveValidationError, setLiveValidationError] = useState<string | null>(null);
+  const [mainBatchInput, setMainBatchInput] = useState<string>('');
+  const [additionalBatchesInput, setAdditionalBatchesInput] = useState<string>('');
+  const [showAdditionalBatches, setShowAdditionalBatches] = useState<boolean>(false);
+  const [additionalCourseInputs, setAdditionalCourseInputs] = useState<Record<string, string>>({});
+  const [expandedAdditionalCoursePhases, setExpandedAdditionalCoursePhases] = useState<Record<string, boolean>>({});
+
+  const handleApplyDaysToAll = () => {
+    if (!phaseDaysPopup) return;
+    const { days } = phaseDaysPopup;
+    setBlueprint(prev => {
+      const updatedPhases = prev.phases.map(p => ({
+        ...p,
+        daysOfWeek: [...days],
+        dayOfWeek: 'all'
+      }));
+      const newBlueprint = { ...prev, phases: updatedPhases };
+      localStorage.setItem('curriculum_blueprint', JSON.stringify(newBlueprint));
+      return newBlueprint;
+    });
+    setPhaseDaysPopup(null);
+  };
+
   const [extraLinkDays, setExtraLinkDays] = useState<number[]>([]);
 
   const ALL_WEEKDAYS_CONFIG = [
@@ -1004,10 +1214,21 @@ export default function App() {
     return Array.from(set).sort((a, b) => logicalDayOrder.indexOf(a) - logicalDayOrder.indexOf(b));
   }, [blueprint.phases, blueprint.globalSaturdayLink, blueprint.globalSundayLink, blueprint.globalDayLinks, extraLinkDays]);
 
+  const liveBatches = React.useMemo(
+    () => Array.from(new Set((blueprint.globalBatches || []).map(b => b.trim()).filter(Boolean))),
+    [blueprint.globalBatches]
+  );
+
+  const mainBatch = mainBatchInput.trim() || liveBatches[0] || '';
+  const additionalBatches = React.useMemo(
+    () => liveBatches.filter(b => b !== mainBatch),
+    [liveBatches, mainBatch]
+  );
+
   const currentActiveBatches = Array.from(new Set([
     ...recentBatches,
     ...timeSlots.flatMap(s => s.batch.filter(b => b.trim() !== '')),
-    ...(blueprint.globalBatches || []).filter(b => b.trim() !== '')
+    ...liveBatches
   ]));
 
   const DAYS_LIST = [
@@ -1071,9 +1292,23 @@ export default function App() {
         const parsed = JSON.parse(savedBlueprint);
         // Migration: If old structure (sessions as object), reset to default
         if (parsed.phases) {
+          if (!parsed.globalInstructors || parsed.globalInstructors.length === 0) {
+            parsed.globalInstructors = ['7baceb31-cf1d-497e-b6b2-5bccedb9567e'];
+          }
+          const normalizedBatches = Array.from(
+            new Set(((parsed.globalBatches || []) as string[]).map(b => String(b).trim()).filter(Boolean))
+          );
+          parsed.globalBatches = normalizedBatches;
           setBlueprint(parsed);
+          setMainBatchInput(normalizedBatches[0] || '');
+          const extras = normalizedBatches.slice(1);
+          setAdditionalBatchesInput(extras.join(', '));
+          setShowAdditionalBatches(extras.length > 0);
         } else {
           setBlueprint(DEFAULT_CURRICULUM_BLUEPRINT);
+          setMainBatchInput('');
+          setAdditionalBatchesInput('');
+          setShowAdditionalBatches(false);
         }
       } catch (e) {
         console.error('Failed to parse curriculum blueprint', e);
@@ -1121,19 +1356,196 @@ export default function App() {
     }
   };
 
-  const updateBlueprintBatchId = (batch: string, phaseId: string, courseId: string) => {
-    const newBlueprint = {
-      ...blueprint,
-      batchPhaseIds: {
-        ...blueprint.batchPhaseIds,
+  const isLiveScheduleRow = (item: GeneratedRow) =>
+    item.category === 'live-sessions-aig' || customLiveCategories.some(c => c.slug === item.category);
+
+  const getEffectiveDescription = (item: GeneratedRow) => {
+    if (isLiveScheduleRow(item) && item.description !== 'FFA Session') {
+      return blueprint.globalDescription ?? '';
+    }
+    return item.description || '';
+  };
+
+  const updateLiveDescription = (val: string) => {
+    updateBlueprintState(prev => ({ ...prev, globalDescription: val }));
+    setGeneratedSchedule(prev => {
+      if (prev.length === 0) return prev;
+      const updated = prev.map(row =>
+        isLiveScheduleRow(row) && row.description !== 'FFA Session'
+          ? { ...row, description: val }
+          : row
+      );
+      try {
+        const saved = localStorage.getItem('saved_schedule_data');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          localStorage.setItem('saved_schedule_data', JSON.stringify({ ...parsed, data: updated }));
+        }
+      } catch (e) {
+        console.error('Failed to sync saved schedule description', e);
+      }
+      return updated;
+    });
+  };
+
+  const syncGlobalBatchesFromInputs = (nextMainRaw: string, nextAdditionalRaw: string) => {
+    const mainClean = nextMainRaw.trim();
+    const extras = parseIdList(nextAdditionalRaw).filter(b => b !== mainClean);
+    const merged = Array.from(new Set([mainClean, ...extras].filter(Boolean)));
+    setLiveValidationError(null);
+    updateBlueprintState(prev => ({
+      ...prev,
+      globalBatches: merged
+    }));
+  };
+
+  const handleMainBatchChange = (val: string) => {
+    setMainBatchInput(val);
+    syncGlobalBatchesFromInputs(val, additionalBatchesInput);
+  };
+
+  const handleAdditionalBatchesChange = (raw: string) => {
+    setAdditionalBatchesInput(raw);
+    syncGlobalBatchesFromInputs(mainBatchInput, raw);
+  };
+
+  const removeAdditionalBatch = (batchToRemove: string) => {
+    const nextExtras = parseIdList(additionalBatchesInput).filter(b => b !== batchToRemove && b !== mainBatchInput.trim());
+    const nextExtrasStr = nextExtras.join(', ');
+    setAdditionalBatchesInput(nextExtrasStr);
+    setAdditionalCourseInputs({});
+    syncGlobalBatchesFromInputs(mainBatchInput, nextExtrasStr);
+  };
+
+  const clearAdditionalBatches = () => {
+    setAdditionalBatchesInput('');
+    setAdditionalCourseInputs({});
+    syncGlobalBatchesFromInputs(mainBatchInput, '');
+  };
+
+  const updatePhaseMainCourseId = (phaseId: string, courseId: string) => {
+    setLiveValidationError(null);
+    updateBlueprintState(prev => {
+      const targetBatches = Array.from(new Set((prev.globalBatches || []).map(b => b.trim()).filter(Boolean)));
+      const primaryBatch = mainBatchInput.trim() || targetBatches[0] || '';
+      const nextBatchPhaseIds: Record<string, Record<string, string>> = { ...prev.batchPhaseIds };
+
+      if (primaryBatch) {
+        nextBatchPhaseIds[primaryBatch] = {
+          ...(nextBatchPhaseIds[primaryBatch] || {}),
+          [phaseId]: courseId
+        };
+      }
+
+      const nextPhases = prev.phases.map(p => {
+        if (p.id !== phaseId) return p;
+        const existingExtras =
+          additionalBatches.length > 0
+            ? additionalBatches.map((b, i) => {
+                const mapped = nextBatchPhaseIds[b]?.[phaseId];
+                if (mapped !== undefined) return mapped.trim();
+                return parseIdList(p.courseId || '')[i + 1] ?? '';
+              })
+            : parseIdList(p.courseId || '').slice(1);
+        return {
+          ...p,
+          courseId: [courseId.trim(), ...existingExtras.filter(Boolean)].filter(Boolean).join(', ')
+        };
+      });
+
+      return {
+        ...prev,
+        phases: nextPhases,
+        batchPhaseIds: nextBatchPhaseIds
+      };
+    });
+  };
+
+  const updatePhaseAdditionalCourseIds = (phaseId: string, raw: string) => {
+    setLiveValidationError(null);
+    setAdditionalCourseInputs(prev => ({ ...prev, [phaseId]: raw }));
+    const extraIds = parseIdList(raw);
+
+    updateBlueprintState(prev => {
+      const targetBatches = Array.from(new Set((prev.globalBatches || []).map(b => b.trim()).filter(Boolean)));
+      const primaryBatch = mainBatchInput.trim() || targetBatches[0] || '';
+      const extraBatches = targetBatches.filter(b => b !== primaryBatch);
+      const nextBatchPhaseIds: Record<string, Record<string, string>> = { ...prev.batchPhaseIds };
+
+      extraBatches.forEach((b, idx) => {
+        nextBatchPhaseIds[b] = {
+          ...(nextBatchPhaseIds[b] || {}),
+          [phaseId]: extraIds[idx] ?? ''
+        };
+      });
+
+      const nextPhases = prev.phases.map(p => {
+        if (p.id !== phaseId) return p;
+        const mainCourseId = primaryBatch
+          ? (nextBatchPhaseIds[primaryBatch]?.[phaseId] ?? parseIdList(p.courseId || '')[0] ?? '')
+          : (parseIdList(p.courseId || '')[0] ?? '');
+        return {
+          ...p,
+          courseId: [mainCourseId.trim(), ...extraIds].filter(Boolean).join(', ')
+        };
+      });
+
+      return {
+        ...prev,
+        phases: nextPhases,
+        batchPhaseIds: nextBatchPhaseIds
+      };
+    });
+  };
+
+  const updatePhaseCourseIdForBatch = (batch: string, phaseId: string, courseId: string) => {
+    setLiveValidationError(null);
+    if (batch !== mainBatch) {
+      setAdditionalCourseInputs(prev => {
+        if (!(phaseId in prev)) return prev;
+        const next = { ...prev };
+        delete next[phaseId];
+        return next;
+      });
+    }
+    updateBlueprintState(prev => {
+      const nextBatchPhaseIds: Record<string, Record<string, string>> = {
+        ...prev.batchPhaseIds,
         [batch]: {
-          ...(blueprint.batchPhaseIds[batch] || {}),
+          ...(prev.batchPhaseIds[batch] || {}),
           [phaseId]: courseId
         }
-      }
-    };
-    setBlueprint(newBlueprint);
-    localStorage.setItem('curriculum_blueprint', JSON.stringify(newBlueprint));
+      };
+
+      const targetBatches = Array.from(new Set((prev.globalBatches || []).map(b => b.trim()).filter(Boolean)));
+      const nextPhases = prev.phases.map(p => {
+        if (p.id !== phaseId) return p;
+        const resolved = resolvePhaseCourseIds(p, targetBatches, nextBatchPhaseIds);
+        return {
+          ...p,
+          courseId: resolved.filter(Boolean).join(', ')
+        };
+      });
+
+      return {
+        ...prev,
+        phases: nextPhases,
+        batchPhaseIds: nextBatchPhaseIds
+      };
+    });
+  };
+
+  const clearPhaseAdditionalCourseIds = (phaseId: string) => {
+    setAdditionalCourseInputs(prev => {
+      const next = { ...prev };
+      delete next[phaseId];
+      return next;
+    });
+    updatePhaseAdditionalCourseIds(phaseId, '');
+  };
+
+  const updateBlueprintBatchId = (batch: string, phaseId: string, courseId: string) => {
+    updatePhaseCourseIdForBatch(batch, phaseId, courseId);
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1189,84 +1601,155 @@ export default function App() {
         const text = reader.result as string;
         try {
           const rows = parseCSV(text);
+          const validRows = rows.filter(r => r.some(c => c && c.trim() !== ''));
+          if (validRows.length === 0) {
+            const err = 'The uploaded CSV file is empty.';
+            setCsvSuccess(null);
+            setCsvError(err);
+            return;
+          }
+
+          // Check if the CSV is the 3-column header format; otherwise parse the grouped 2-column format
+          // (Phase Name in Col A + Course ID(s) in Col B, followed by Session Titles in Col A with empty Col B)
+          const firstRowLower = validRows[0].map(c => (c || '').trim().toLowerCase());
+          const hasTabularPhaseCol = firstRowLower.some(c => c === 'phase' || c === 'phases' || c === 'phase name' || c === 'module' || c === 'section');
+          const hasTabularCourseCol = firstRowLower.some(c => c === 'course id' || c === 'course ids' || c === 'course' || c === 'course_id');
+          const hasTabularSessionCol = firstRowLower.some(c => c === 'session title' || c === 'session' || c === 'title' || c === 'topic');
+          const isTabularHeaderFormat = hasTabularPhaseCol && hasTabularSessionCol && firstRowLower.length >= 2 && (hasTabularCourseCol || firstRowLower.length >= 3);
+
+          setCsvError(null);
+          setCsvSuccess(null);
           const phases: CurriculumPhase[] = [];
           let currentPhase: CurriculumPhase | null = null;
           let sessionCounter = 1;
 
-          rows.forEach(row => {
-            const colA = row[0] || '';
-            const colB = row[1] || '';
-            
-            // Heuristic for Phase rows
-            const isPhaseRow = colA.toLowerCase().includes('phase') || (colB.trim() !== '' && colA.trim() !== '');
-            
-            if (isPhaseRow) {
-              const phaseId = colB.trim() || `p_${Date.now()}_${phases.length + 1}`;
-              const phaseName = colA.trim();
-              
-              currentPhase = {
-                id: phaseId,
-                name: phaseName,
-                sessions: [],
-                courseId: colB.trim() || undefined
-              };
-              phases.push(currentPhase);
-            } else if (colA.trim() !== '') {
-              if (!currentPhase) {
-                currentPhase = {
-                  id: `p_default_${Date.now()}`,
-                  name: 'Default Phase',
-                  sessions: [],
-                  courseId: undefined
-                };
-                phases.push(currentPhase);
-              }
-              const baseTitle = colA.trim();
-              if (generateMultiSlots) {
-                currentPhase.sessions.push({
-                  id: `s_${sessionCounter++}`,
-                  title: `${baseTitle} (Slot A)`
-                });
-                currentPhase.sessions.push({
-                  id: `s_${sessionCounter++}`,
-                  title: `${baseTitle} (Slot B)`
-                });
-              } else {
-                currentPhase.sessions.push({
-                  id: `s_${sessionCounter++}`,
-                  title: baseTitle
-                });
-              }
+          const pushSessionToPhase = (phase: CurriculumPhase, title: string) => {
+            if (generateMultiSlots) {
+              phase.sessions.push({
+                id: `s_${Date.now()}_${sessionCounter++}`,
+                title: `${title} (Slot A)`
+              });
+              phase.sessions.push({
+                id: `s_${Date.now()}_${sessionCounter++}`,
+                title: `${title} (Slot B)`
+              });
+            } else {
+              phase.sessions.push({
+                id: `s_${Date.now()}_${sessionCounter++}`,
+                title
+              });
             }
-          });
+          };
 
-          if (phases.length > 0) {
-            // Auto capture phase IDs for phase-wise course id mapping
+          if (isTabularHeaderFormat) {
+            const phaseCol = firstRowLower.findIndex(c => c === 'phase' || c === 'phases' || c === 'phase name' || c === 'module' || c === 'section');
+            const sessionCol = firstRowLower.findIndex(c => c === 'session title' || c === 'session' || c === 'title' || c === 'topic');
+            const courseCol = firstRowLower.findIndex(c => c === 'course id' || c === 'course ids' || c === 'course' || c === 'course_id');
+
+            validRows.slice(1).forEach((row, rIdx) => {
+              const phaseName = phaseCol !== -1 ? (row[phaseCol] || '').trim() : '';
+              const sessionTitle = sessionCol !== -1 ? (row[sessionCol] || '').trim() : '';
+              const courseId = courseCol !== -1 ? (row[courseCol] || '').trim() : '';
+
+              if (phaseName) {
+                let existing = phases.find(p => p.name.toLowerCase() === phaseName.toLowerCase());
+                if (!existing) {
+                  existing = {
+                    id: `p_${Date.now()}_${phases.length + 1}_${rIdx}`,
+                    name: phaseName,
+                    sessions: [],
+                    courseId: courseId || undefined
+                  };
+                  phases.push(existing);
+                } else if (courseId && !existing.courseId) {
+                  existing.courseId = courseId;
+                }
+                currentPhase = existing;
+              }
+
+              if (sessionTitle && currentPhase) {
+                pushSessionToPhase(currentPhase, sessionTitle);
+              }
+            });
+          } else {
+            // Grouped 2-column format:
+            // Row with Col A (Phase Name) + Col B (Course ID or comma-separated Course IDs) starts a phase.
+            // Following rows with Col A (Session Title) + empty Col B are sessions under that phase.
+            validRows.forEach((row, rIdx) => {
+              const colA = (row[0] || '').trim();
+              const colB = (row[1] || '').trim();
+
+              if (!colA && !colB) return;
+
+              if (colA && colB) {
+                let existing = phases.find(p => p.name.toLowerCase() === colA.toLowerCase());
+                if (!existing) {
+                  existing = {
+                    id: `p_${Date.now()}_${phases.length + 1}_${rIdx}`,
+                    name: colA,
+                    sessions: [],
+                    courseId: colB
+                  };
+                  phases.push(existing);
+                } else if (!existing.courseId) {
+                  existing.courseId = colB;
+                }
+                currentPhase = existing;
+              } else if (colA && !colB) {
+                if (currentPhase) {
+                  pushSessionToPhase(currentPhase, colA);
+                }
+              }
+            });
+          }
+
+          if (phases.length > 0 && phases.some(p => p.sessions.length > 0)) {
+            // Distribute comma-separated Course IDs across active live batches positionally (never fall back to internal phase.id)
             const batchPhaseIds = { ...blueprint.batchPhaseIds };
-            
-            // Pre-populate mapping for all current active batches using the phase IDs
-            currentActiveBatches.forEach(batch => {
+
+            liveBatches.forEach((batch, batchIdx) => {
               if (!batchPhaseIds[batch]) {
                 batchPhaseIds[batch] = {};
               }
               phases.forEach(p => {
-                batchPhaseIds[batch][p.id] = p.courseId || p.id;
+                const parsedCourseIds = parseIdList(p.courseId || '');
+                const mappedId = parsedCourseIds[batchIdx] ?? (parsedCourseIds.length === 1 && liveBatches.length === 1 ? parsedCourseIds[0] : '');
+                if (mappedId) {
+                  batchPhaseIds[batch][p.id] = mappedId;
+                }
               });
             });
 
+            setAdditionalCourseInputs({});
+            setLiveValidationError(null);
+            const hasExtraCourseIds = phases.some(p => parseIdList(p.courseId || '').length > 1);
+            if (hasExtraCourseIds) {
+              const expanded: Record<string, boolean> = {};
+              phases.forEach(p => {
+                if (parseIdList(p.courseId || '').length > 1) {
+                  expanded[p.id] = true;
+                }
+              });
+              setExpandedAdditionalCoursePhases(expanded);
+            }
             const newBlueprint = {
+              ...blueprint,
               phases,
               batchPhaseIds
             };
             setBlueprint(newBlueprint);
             localStorage.setItem('curriculum_blueprint', JSON.stringify(newBlueprint));
-            alert('Curriculum updated successfully from the CSV file! Phase IDs mapped automatically.');
+            setCsvSuccess(`Curriculum updated successfully! Loaded ${phases.length} phase(s) and ${phases.flatMap(p => p.sessions).length} session(s).`);
           } else {
-            alert('Could not parse any phases from the CSV. Please ensure columns are formatted correctly.');
+            const err = 'Could not parse any phases or sessions from the CSV. Expected each phase row to have the Phase Name in Column A and Course ID in Column B, followed by session titles in Column A.';
+            setCsvSuccess(null);
+            setCsvError(err);
           }
         } catch (error: any) {
           console.error(error);
-          alert('Error parsing CSV file: ' + error.message);
+          const err = 'Error parsing CSV file: ' + error.message;
+          setCsvSuccess(null);
+          setCsvError(err);
         } finally {
           e.target.value = '';
         }
@@ -1274,7 +1757,8 @@ export default function App() {
       reader.readAsText(file);
     } catch (err: any) {
       console.error(err);
-      alert('Error reading file: ' + err.message);
+      setCsvSuccess(null);
+      setCsvError('Error reading file: ' + err.message);
     }
   };
 
@@ -1477,6 +1961,14 @@ export default function App() {
     
     // Clear blueprint and custom categories
     setBlueprint(DEFAULT_CURRICULUM_BLUEPRINT);
+    setMainBatchInput('');
+    setAdditionalBatchesInput('');
+    setShowAdditionalBatches(false);
+    setAdditionalCourseInputs({});
+    setExpandedAdditionalCoursePhases({});
+    setLiveValidationError(null);
+    setCsvError(null);
+    setCsvSuccess(null);
     localStorage.removeItem('curriculum_blueprint');
 
     setCustomLiveCategories([]);
@@ -1564,7 +2056,7 @@ export default function App() {
     }
     if (includeLiveSessions) {
       const curriculumManagerList = blueprint.phases.flatMap(p => 
-        p.sessions.map(s => ({ name: s.title, phaseId: p.id, phase: p }))
+        p.sessions.map(s => ({ name: s.title, phaseId: p.id, phase: p, session: s }))
       );
       count += curriculumManagerList.length;
     }
@@ -1722,7 +2214,13 @@ export default function App() {
     }
   };
 
-  const updatePhaseDayConfigWithPopup = (phaseId: string, dayValue: number, key: 'startTime' | 'endTime', value: string) => {
+  const updatePhaseDayConfigWithPopup = (
+    phaseId: string, 
+    dayValue: number, 
+    key: 'startTime' | 'endTime', 
+    value: string,
+    isPeriodChange: boolean = false
+  ) => {
     updatePhase(phaseId, { 
       dayTimes: { 
         ...(blueprint.phases.find(p => p.id === phaseId)?.dayTimes || {}),
@@ -1733,8 +2231,8 @@ export default function App() {
       } 
     });
     
-    // Only open the popup when endTime is selected
-    if (key === 'endTime') {
+    // Only open the popup when isPeriodChange is true (AM/PM selected) and key is endTime
+    if (isPeriodChange && key === 'endTime') {
       const phase = blueprint.phases.find(p => p.id === phaseId);
       if (phase) {
         setPhaseTimingPopup({
@@ -1826,6 +2324,7 @@ export default function App() {
     if (!phaseTimingPopup) return;
     const { startTime, endTime } = phaseTimingPopup;
     setBlueprint(prev => {
+
       const updatedPhases = prev.phases.map(p => {
         const activeDays = p.daysOfWeek && p.daysOfWeek.length > 0 
           ? p.daysOfWeek 
@@ -1988,16 +2487,43 @@ export default function App() {
   };
 
   const generateSchedule = async () => {
+    setLiveValidationError(null);
     setIsGenerating(true);
     
     // Slight artificial delay for UX
-    await new Promise(resolve => setTimeout(resolve, 600));
+    await new Promise(resolve => setTimeout(resolve, 400));
+
+    if (includeLiveSessions) {
+      if (liveBatches.length === 0) {
+        setLiveValidationError('Main Batch ID is mandatory. Please enter a Main Batch ID in the Curriculum Manager before generating the schedule.');
+        setIsGenerating(false);
+        return;
+      }
+
+      const phasesWithSessions = blueprint.phases.filter(p => p.sessions.length > 0);
+      const missingMappings: string[] = [];
+      phasesWithSessions.forEach(phase => {
+        const resolvedIds = resolvePhaseCourseIds(phase, liveBatches, blueprint.batchPhaseIds);
+        const missingForPhase = liveBatches.filter((_, idx) => !resolvedIds[idx]);
+        if (missingForPhase.length > 0) {
+          missingMappings.push(`${phase.name} (missing for: ${missingForPhase.join(', ')})`);
+        }
+      });
+
+      if (missingMappings.length > 0) {
+        setLiveValidationError(
+          `Please add Course IDs for every active batch (${liveBatches.length} required per phase). Incomplete phases: ${missingMappings.join('; ')}.`
+        );
+        setIsGenerating(false);
+        return;
+      }
+    }
     
     // Save used instructors, batches and courses to memory
     const allUsedInstructors = timeSlots.flatMap(s => s.instructors);
     saveToRecentInstructors(allUsedInstructors);
     
-    const allUsedBatches = [...timeSlots.flatMap(s => s.batch), ...(blueprint.globalBatches || [])];
+    const allUsedBatches = [...timeSlots.flatMap(s => s.batch), ...liveBatches];
     saveToRecentBatches(allUsedBatches);
 
     const allUsedCourses = timeSlots.flatMap(s => s.course);
@@ -2006,7 +2532,7 @@ export default function App() {
     const start = parse(startDate, 'yyyy-MM-dd', new Date());
     const end = parse(endDate, 'yyyy-MM-dd', new Date());
     if (!isValid(start) || !isValid(end) || start > end) {
-      alert('Invalid date range.');
+      setLiveValidationError('Invalid date range. Please ensure the start date is on or before the end date.');
       setIsGenerating(false);
       return;
     }
@@ -2140,7 +2666,7 @@ export default function App() {
     // 2. Generate Live Sessions from Curriculum (if enabled)
     if (includeLiveSessions) {
       const curriculumManagerList = blueprint.phases.flatMap(p => 
-        p.sessions.map(s => ({ name: s.title, phaseId: p.id, phase: p }))
+        p.sessions.map(s => ({ name: s.title, phaseId: p.id, phase: p, session: s }))
       );
 
       let liveDayIndex = 0;
@@ -2197,25 +2723,22 @@ export default function App() {
             const startStr = formatInTimeZone(startDateTime, IST_TIMEZONE, 'd MMMM yyyy hh:mm a') + ' IST';
             const endStr = formatInTimeZone(endDateTime, IST_TIMEZONE, 'd MMMM yyyy hh:mm a') + ' IST';
             
-            const activeBatches = blueprint.globalBatches || [];
-            let courseValue = '';
-            if (activeBatches.length > 0) {
-              const ids = activeBatches.map(batch => {
-                const batchIds = blueprint.batchPhaseIds?.[batch];
-                return batchIds?.[phase.id] || phase.courseId || phase.id || "N/A";
-              });
-              courseValue = ids.join(', ');
-            } else {
-              courseValue = phase.courseId || phase.name || '';
-            }
+            const resolvedCourseIds = resolvePhaseCourseIds(phase, liveBatches, blueprint.batchPhaseIds);
+            const extraPhaseCourseIds = additionalBatches.length > 0
+              ? resolvedCourseIds.slice(1).filter(Boolean)
+              : parseIdList(phase.courseId || '').slice(1);
+            const courseValue = [resolvedCourseIds[0] || '', ...extraPhaseCourseIds].filter(Boolean).join(', ');
             
-            const globalInsts = blueprint.globalInstructors || [];
-            const phaseInsts = phase.instructors || [];
-            const effectiveInsts = globalInsts.length > 0 ? globalInsts : phaseInsts;
+            const phaseInsts = phase.instructors && phase.instructors.length > 0 ? phase.instructors : [];
+            const globalInsts = blueprint.globalInstructors && blueprint.globalInstructors.length > 0 ? blueprint.globalInstructors : ['7baceb31-cf1d-497e-b6b2-5bccedb9567e'];
+            const effectiveInsts = phaseInsts.length > 0 ? phaseInsts : globalInsts;
+            const effectiveCourseGroup = phase.courseGroup || blueprint.globalCourseGroup || '';
+            const effectiveDescription = blueprint.globalDescription || '';
 
+            // Primary Live Session Slot
             schedule.push({
               title: item.name,
-              description: phase.name || '',
+              description: effectiveDescription,
               sessionLink: resolveLiveSessionLink(dayOfWeek, phase, blueprint),
               sessionPlatform: 'ZOOM',
               category: 'live-sessions-aig',
@@ -2223,8 +2746,8 @@ export default function App() {
               endTime: endStr,
               instructors: effectiveInsts.join(', '),
               course: courseValue,
-              batch: activeBatches.join(', '),
-              courseGroup: phase.name || '',
+              batch: liveBatches.join(', '),
+              courseGroup: effectiveCourseGroup,
               _rawDate: startDateTime
             } as any);
             
@@ -2330,19 +2853,23 @@ export default function App() {
       'CourseGroup'
     ];
     
-    const rows = generatedSchedule.map(item => [
-      `"${(item.title || '').replace(/"/g, '""')}"`,
-      `"${(item.description || '').replace(/"/g, '""')}"`,
-      `"${(item.sessionLink || '').replace(/"/g, '""')}"`,
-      `"${(item.sessionPlatform || '').replace(/"/g, '""')}"`,
-      `"${(item.category || '').replace(/"/g, '""')}"`,
-      `"${item.startTime || ''}"`,
-      `"${item.endTime || ''}"`,
-      `"${(item.instructors || '').replace(/"/g, '""')}"`,
-      `"${(item.course || '').replace(/"/g, '""')}"`,
-      `"${(item.batch || '').replace(/"/g, '""')}"`,
-      `"${(item.courseGroup || '').replace(/"/g, '""')}"`
-    ].join(','));
+    const rows = generatedSchedule.map(item => {
+      const finalDesc = getEffectiveDescription(item);
+      const finalCourseGroup = item.courseGroup || '';
+      return [
+        `"${(item.title || '').replace(/"/g, '""')}"`,
+        `"${finalDesc.replace(/"/g, '""')}"`,
+        `"${(item.sessionLink || '').replace(/"/g, '""')}"`,
+        `"${(item.sessionPlatform || '').replace(/"/g, '""')}"`,
+        `"${(item.category || '').replace(/"/g, '""')}"`,
+        `"${item.startTime || ''}"`,
+        `"${item.endTime || ''}"`,
+        `"${(item.instructors || '').replace(/"/g, '""')}"`,
+        `"${(item.course || '').replace(/"/g, '""')}"`,
+        `"${(item.batch || '').replace(/"/g, '""')}"`,
+        `"${finalCourseGroup.replace(/"/g, '""')}"`
+      ].join(',');
+    });
 
     const csvContent = [headers.join(','), ...rows].join('\n');
 
@@ -2360,21 +2887,27 @@ export default function App() {
   const copyToClipboard = async () => {
     if (generatedSchedule.length === 0) return;
 
+    const cleanTsv = (val: string | undefined) => String(val ?? '').replace(/[\r\n\t]+/g, ' ');
+
     // 1. Spreadsheet Format (Tab-Separated)
     const headers = ['Title', 'Description', 'SessionLink', 'SessionPlatform', 'Category', 'StartTime', 'EndTime', 'Instructors', 'Course', 'Batch', 'CourseGroup'];
-    const tsvRows = generatedSchedule.map(item => [
-      item.title,
-      item.description,
-      item.sessionLink,
-      item.sessionPlatform,
-      item.category,
-      item.startTime,
-      item.endTime,
-      item.instructors,
-      item.course,
-      item.batch,
-      item.courseGroup
-    ].join('\t'));
+    const tsvRows = generatedSchedule.map(item => {
+      const finalDesc = getEffectiveDescription(item);
+      const finalCourseGroup = item.courseGroup || '';
+      return [
+        cleanTsv(item.title),
+        cleanTsv(finalDesc),
+        cleanTsv(item.sessionLink),
+        cleanTsv(item.sessionPlatform),
+        cleanTsv(item.category),
+        cleanTsv(item.startTime),
+        cleanTsv(item.endTime),
+        cleanTsv(item.instructors),
+        cleanTsv(item.course),
+        cleanTsv(item.batch),
+        cleanTsv(finalCourseGroup)
+      ].join('\t');
+    });
     const tsvContent = [headers.join('\t'), ...tsvRows].join('\n');
 
     try {
@@ -2383,7 +2916,7 @@ export default function App() {
       setTimeout(() => setIsCopied(false), 2000);
     } catch (err) {
       console.error('Failed to copy!', err);
-      alert('Failed to copy to clipboard.');
+      setLiveValidationError('Failed to copy schedule to clipboard. Please use Download CSV instead.');
     }
   };
 
@@ -2671,7 +3204,7 @@ export default function App() {
                       />
                     </label>
 
-                    <div className="flex items-center gap-4 bg-white/5 pl-4 pr-1 py-1 rounded-xl border border-white/10">
+                    <div className="flex items-center gap-3 bg-white/5 pl-4 pr-1 py-1 rounded-xl border border-white/10 flex-wrap">
                       <label className="flex items-center gap-2 text-[11px] font-bold text-slate-300 cursor-pointer hover:text-white transition-colors">
                         <input
                           type="checkbox"
@@ -2681,7 +3214,7 @@ export default function App() {
                         />
                         Generate Slot A & B Variants
                       </label>
-                      <label className="flex items-center gap-2 px-4 py-2 bg-brand-accent-teal hover:bg-brand-accent-teal/80 cursor-pointer text-white rounded-lg text-xs font-bold transition-colors shadow-sm">
+                      <label className="flex items-center gap-2 px-3 py-2 bg-brand-accent-teal hover:bg-brand-accent-teal/80 cursor-pointer text-white rounded-lg text-xs font-bold transition-colors shadow-sm">
                         <FileSpreadsheet size={14} />
                         <span>Upload CSV</span>
                         <input 
@@ -2691,107 +3224,281 @@ export default function App() {
                           onChange={handleCSVUpload}
                         />
                       </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBlueprint(DEFAULT_CURRICULUM_BLUEPRINT);
+                          setMainBatchInput('');
+                          setAdditionalBatchesInput('');
+                          setShowAdditionalBatches(false);
+                          setAdditionalCourseInputs({});
+                          setExpandedAdditionalCoursePhases({});
+                          setLiveValidationError(null);
+                          setCsvError(null);
+                          setCsvSuccess(null);
+                          localStorage.setItem('curriculum_blueprint', JSON.stringify(DEFAULT_CURRICULUM_BLUEPRINT));
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-2 bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-white/10 transition-colors cursor-pointer"
+                        title="Reset all phases and session names to standard default curriculum"
+                      >
+                        <RotateCcw size={12} className="text-slate-400" />
+                        <span>Reset Defaults</span>
+                      </button>
                     </div>
                   </div>
                 </div>
                 
                 <div className="p-6 space-y-8">
-                  {/* Phase-wise Course ID Mapping Grid */}
-                  <div className="space-y-4">
-                    <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
-                      <Sparkles size={16} className="text-brand-accent-violet" />
-                      Phase-Wise Course ID Mapping
-                    </h3>
-                    {currentActiveBatches.length === 0 ? (
-                      <div className="text-center py-6 bg-white/[0.05] rounded-2xl border border-dashed border-brand-border">
-                        <p className="text-xs text-slate-400">Add batches to see mapping options</p>
-                      </div>
-                    ) : (
-                      <div className="space-y-6">
-                        {currentActiveBatches.map(batch => (
-                          <div key={batch} className="space-y-3 bg-white/[0.03] p-4 rounded-2xl border border-brand-border">
-                            <h4 className="text-xs font-bold text-slate-500 flex items-center gap-2">
-                              <Users size={14} />
-                              {batch}
-                            </h4>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-                              {blueprint.phases.map(phase => (
-                                <div key={phase.id} className="space-y-1.5">
-                                  <label className="text-[10px] text-slate-400 uppercase font-bold tracking-wide">
-                                    {phase.name} ID
-                                  </label>
-                                  <input 
-                                    type="text"
-                                    value={blueprint.batchPhaseIds[batch]?.[phase.id] || phase.courseId || ''}
-                                    onChange={(e) => updateBlueprintBatchId(batch, phase.id, e.target.value)}
-                                    placeholder={`${phase.name} ID for ${batch}`}
-                                    className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-4 focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50 transition-all text-slate-200 placeholder:text-slate-500 shadow-sm"
-                                  />
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Editable Titles & Drag-and-Drop Grouping */}
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
-                        <Layers size={16} className="text-brand-accent-violet" />
-                        Session Titles & Phase Grouping
-                      </h3>
-                      <button
-                        onClick={addPhase}
-                        className="flex items-center gap-1.5 text-xs font-bold text-brand-accent-teal hover:text-white transition-colors border border-brand-accent-teal/40 hover:bg-gradient-to-r from-brand-accent-violet to-brand-accent-teal border-none shadow-glow text-white px-3 py-1.5 rounded-lg shadow-sm"
+                  {/* CSV Error Banner / Toast */}
+                  <AnimatePresence>
+                    {csvError && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -10 }}
+                        className="p-4 bg-rose-500/15 border border-rose-500/30 rounded-2xl flex items-start justify-between gap-3 text-rose-300 text-xs shadow-lg"
                       >
-                        <Plus size={14} />
-                        Add Phase
-                      </button>
+                        <div className="flex items-start gap-2.5">
+                          <AlertCircle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                          <div className="space-y-1">
+                            <p className="font-bold text-rose-200">CSV Upload Error</p>
+                            <p className="text-rose-300/90 font-medium">{csvError}</p>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => setCsvError(null)}
+                          className="text-rose-400 hover:text-rose-200 p-1 rounded-lg hover:bg-rose-500/20 transition-colors cursor-pointer"
+                          title="Dismiss error"
+                        >
+                          <X size={14} />
+                        </button>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* CSV Success Banner */}
+                  <AnimatePresence>
+                    {csvSuccess && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -10 }}
+                        className="p-4 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-start justify-between gap-3 text-emerald-300 text-xs shadow-lg"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+                          <p className="font-semibold text-emerald-200">{csvSuccess}</p>
+                        </div>
+                        <button
+                          onClick={() => setCsvSuccess(null)}
+                          className="text-emerald-400 hover:text-emerald-200 p-1 rounded-lg hover:bg-emerald-500/20 transition-colors cursor-pointer"
+                          title="Dismiss message"
+                        >
+                          <X size={14} />
+                        </button>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Live Validation Error Banner */}
+                  <AnimatePresence>
+                    {liveValidationError && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -10 }}
+                        className="p-4 bg-amber-500/15 border border-amber-500/30 rounded-2xl flex items-start justify-between gap-3 text-amber-200 text-xs shadow-lg"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <AlertCircle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                          <div className="space-y-0.5">
+                            <p className="font-bold text-amber-100">Action Required</p>
+                            <p className="text-amber-200/90 font-medium">{liveValidationError}</p>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => setLiveValidationError(null)}
+                          className="text-amber-400 hover:text-amber-200 p-1 rounded-lg hover:bg-amber-500/20 transition-colors cursor-pointer"
+                          title="Dismiss message"
+                        >
+                          <X size={14} />
+                        </button>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Global Live Session Settings (Batches, Instructor, Description, Course Group & Links) */}
+                  <div className="space-y-4 bg-white/[0.02] p-5 rounded-2xl border border-brand-border shadow-sm">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-white/5">
+                      <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
+                        <Users size={16} className="text-brand-accent-violet" />
+                        Global Live Session Settings
+                      </h3>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {liveBatches.length} {liveBatches.length === 1 ? 'Batch' : 'Batches'} Active
+                      </span>
                     </div>
-                    
-                    {/* Global Phase Details (Batches, Links & Instructors) */}
-                    <div className="space-y-4 bg-white/[0.02] p-4 rounded-2xl border border-brand-border shadow-sm">
-                      {/* Row 1: Global Batch IDs & Global Instructor ID */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                          <label className="text-[10px] text-slate-400 uppercase font-bold tracking-wide flex items-center gap-1.5">
-                            <Users size={12} className="text-brand-accent-violet" />
-                            Global Batch IDs (For Live Sessions)
-                          </label>
-                          <input 
-                            type="text" 
-                            value={(blueprint.globalBatches || []).join(', ')}
-                            onChange={(e) => updateBlueprintState(prev => ({ 
-                              ...prev, 
-                              globalBatches: e.target.value.split(',').map(s => s.trim()).filter(Boolean) 
-                            }))}
-                            placeholder="e.g. batch_id_1, batch_id_2"
-                            className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-4 focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50 transition-all text-slate-200 placeholder:text-slate-500 shadow-sm"
+
+                    {/* Row 1: Main Batch ID (+ Optional Additional Batches) & Global Instructor ID */}
+                    <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+                      <div className="lg:col-span-3 space-y-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[10px] text-slate-300 uppercase font-bold tracking-wide flex items-center gap-1.5">
+                              <Users size={12} className="text-brand-accent-violet" />
+                              Main Batch ID (For Live Sessions) *
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setShowAdditionalBatches(prev => !prev)}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-brand-accent-teal hover:text-white transition-colors cursor-pointer"
+                            >
+                              {showAdditionalBatches ? (
+                                <>
+                                  <X size={11} />
+                                  Hide Additional
+                                </>
+                              ) : (
+                                <>
+                                  <Plus size={11} />
+                                  Add Additional Batch IDs{additionalBatches.length > 0 ? ` (${additionalBatches.length})` : ''}
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={mainBatchInput}
+                            onChange={(e) => handleMainBatchChange(e.target.value)}
+                            placeholder="Enter main batch ID (e.g. batch_id_1)"
+                            className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2.5 text-xs font-semibold focus:outline-none focus:ring-4 focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50 transition-all text-slate-200 placeholder:text-slate-500 shadow-sm"
                           />
                         </div>
 
-                        <div className="space-y-2">
-                          <label className="text-[10px] text-slate-400 uppercase font-bold tracking-wide flex items-center gap-1.5">
-                            <Users size={12} className="text-brand-accent-violet" />
-                            Instructor ID (Global)
-                          </label>
-                          <input 
-                            type="text" 
-                            value={(blueprint.globalInstructors || []).join(', ')}
-                            onChange={(e) => updateBlueprintState(prev => ({ 
-                              ...prev, 
-                              globalInstructors: e.target.value.split(',').map(s => s.trim()).filter(Boolean) 
-                            }))}
-                            placeholder="e.g. instructor_1"
-                            className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-4 focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50 transition-all text-slate-200 placeholder:text-slate-500 shadow-sm"
-                          />
-                        </div>
+                        <AnimatePresence>
+                          {showAdditionalBatches && (
+                            <motion.div
+                              initial={{ opacity: 0, height: 0 }}
+                              animate={{ opacity: 1, height: 'auto' }}
+                              exit={{ opacity: 0, height: 0 }}
+                              className="overflow-hidden"
+                            >
+                              <div className="space-y-2 p-3.5 rounded-xl bg-black/25 border border-brand-accent-violet/25">
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="text-[10px] text-brand-accent-teal uppercase font-bold tracking-wide">
+                                    Additional Batch IDs (Optional)
+                                  </label>
+                                  {additionalBatches.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={clearAdditionalBatches}
+                                      className="text-[10px] font-bold text-rose-400 hover:text-rose-300 transition-colors cursor-pointer"
+                                    >
+                                      Clear additional
+                                    </button>
+                                  )}
+                                </div>
+                                <textarea
+                                  rows={2}
+                                  value={additionalBatchesInput}
+                                  onChange={(e) => handleAdditionalBatchesChange(e.target.value)}
+                                  placeholder="Paste additional batch IDs separated by commas, semicolons, or new lines (e.g. batch_id_2, batch_id_3)"
+                                  className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-brand-accent-teal/30 focus:border-brand-accent-teal/60 transition-all text-slate-200 placeholder:text-slate-500 resize-y"
+                                />
+                                {additionalBatches.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {additionalBatches.map((batch, idx) => (
+                                      <span
+                                        key={batch}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-accent-violet/15 border border-brand-accent-violet/30 text-[11px] font-semibold text-slate-100"
+                                      >
+                                        <span className="text-[10px] font-mono text-brand-accent-teal">#{idx + 2}</span>
+                                        <span className="break-all">{batch}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => removeAdditionalBatch(batch)}
+                                          className="text-slate-400 hover:text-rose-300 transition-colors cursor-pointer"
+                                          title={`Remove ${batch}`}
+                                        >
+                                          <X size={12} />
+                                        </button>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+
+                        {liveBatches.length > 1 && (
+                          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/30 border border-white/5 text-[11px]">
+                            <span className="text-[10px] uppercase font-bold tracking-wider text-brand-accent-teal shrink-0">
+                              CSV Batch Cell:
+                            </span>
+                            <span className="font-mono text-slate-300 break-all">
+                              {liveBatches.join(', ')}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
-                      {/* Row 2: Flexible Session Links by Day */}
+                      <div className="lg:col-span-2 space-y-2">
+                        <label className="text-[10px] text-slate-300 uppercase font-bold tracking-wide flex items-center gap-1.5">
+                          <Users size={12} className="text-brand-accent-violet" />
+                          Instructor ID (Global)
+                        </label>
+                        <InstructorSelect 
+                          value={(blueprint.globalInstructors || [])[0] || '7baceb31-cf1d-497e-b6b2-5bccedb9567e'}
+                          onChange={(val) => updateBlueprintState(prev => ({
+                            ...prev,
+                            globalInstructors: val ? [val] : []
+                          }))}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Row 1.5: Global Description & Global Course Group for CSV File */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-white/5">
+                      <div className="space-y-2">
+                        <label className="text-[10px] text-brand-accent-teal uppercase font-bold tracking-wide flex items-center gap-1.5">
+                          <FileText size={12} />
+                          Global Description (All Live Session Dates)
+                        </label>
+                        <input 
+                          type="text" 
+                          value={blueprint.globalDescription || ''}
+                          onChange={(e) => updateLiveDescription(e.target.value)}
+                          placeholder="e.g. Live Cohort Sessions — Team AI Career accelerator"
+                          className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-4 focus:ring-brand-accent-teal/20 focus:border-brand-accent-teal/50 transition-all text-slate-200 placeholder:text-slate-500 shadow-sm"
+                        />
+                        <p className="text-[10px] text-slate-500">
+                          This single description is applied to every live session date in the preview, copy, and CSV export.
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-[10px] text-brand-accent-teal uppercase font-bold tracking-wide flex items-center gap-1.5">
+                          <Layers size={12} />
+                          Course Group (For CSV File)
+                        </label>
+                        <input 
+                          type="text" 
+                          value={blueprint.globalCourseGroup || ''}
+                          onChange={(e) => updateBlueprintState(prev => ({ 
+                            ...prev, 
+                            globalCourseGroup: e.target.value 
+                          }))}
+                          placeholder="Leave empty or enter Course Group name..."
+                          className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-4 focus:ring-brand-accent-teal/20 focus:border-brand-accent-teal/50 transition-all text-slate-200 placeholder:text-slate-500 shadow-sm"
+                        />
+                        <p className="text-[10px] text-slate-500 italic">
+                          Roadmap/phase names will not be used under Course Group in the CSV.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Row 2: Flexible Session Links by Day */}
                       <div className="pt-3 border-t border-white/5 space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="flex items-center gap-2 flex-wrap">
@@ -2932,13 +3639,255 @@ export default function App() {
                       </div>
                     </div>
 
+                  {/* Phase-Wise Course ID Mapping (Main + Optional Additional) */}
+                  <div className="space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
+                          <Sparkles size={16} className="text-brand-accent-violet" />
+                          Phase-Wise Course ID Mapping
+                        </h3>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          {additionalBatches.length > 0
+                            ? `Enter the Main Course ID and paste ${additionalBatches.length} additional Course ID${additionalBatches.length === 1 ? '' : 's'} per phase. All IDs are joined with a comma and space (, ) in a single CSV cell.`
+                            : 'Enter the Main Course ID for each phase. Use "+ Add Additional Course IDs" whenever you need to paste extra Course IDs.'}
+                        </p>
+                      </div>
+                      {liveBatches.length > 0 && blueprint.phases.length > 0 && (
+                        <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300 shrink-0">
+                          {liveBatches.length} Batch{liveBatches.length === 1 ? '' : 'es'}
+                        </span>
+                      )}
+                    </div>
+
+                    {liveBatches.length === 0 ? (
+                      <div className="text-center py-6 bg-white/[0.04] rounded-2xl border border-dashed border-brand-border">
+                        <p className="text-xs text-slate-400">Enter a Main Batch ID above to map Course IDs for each phase.</p>
+                      </div>
+                    ) : blueprint.phases.length === 0 ? (
+                      <div className="text-center py-6 bg-white/[0.04] rounded-2xl border border-dashed border-brand-border">
+                        <p className="text-xs text-slate-400">Upload a CSV or click &ldquo;Add Phase&rdquo; below to start mapping Course IDs.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {blueprint.phases.map(phase => {
+                          const resolvedIds = resolvePhaseCourseIds(phase, liveBatches, blueprint.batchPhaseIds);
+                          const mainCourseVal = resolvedIds[0] ?? '';
+                          const extraResolvedIds =
+                            additionalBatches.length > 0
+                              ? resolvedIds.slice(1)
+                              : parseIdList(phase.courseId || '').slice(1);
+                          const additionalBoxValue =
+                            phase.id in additionalCourseInputs
+                              ? additionalCourseInputs[phase.id]
+                              : extraResolvedIds.filter(Boolean).join(', ');
+                          const isAdditionalOpen =
+                            additionalBatches.length > 0 ||
+                            Boolean(expandedAdditionalCoursePhases[phase.id]) ||
+                            extraResolvedIds.filter(Boolean).length > 0;
+                          const mappedCount = resolvedIds.filter(Boolean).length;
+                          const isComplete = mappedCount === liveBatches.length;
+                          const previewCourseIds = [
+                            mainCourseVal,
+                            ...extraResolvedIds.filter(Boolean)
+                          ].filter(Boolean);
+
+                          return (
+                            <div
+                              key={phase.id}
+                              className={`space-y-3 bg-white/[0.03] p-4 rounded-2xl border transition-colors ${
+                                isComplete ? 'border-emerald-500/25' : 'border-amber-500/30'
+                              }`}
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h4 className="text-xs font-bold text-slate-100 flex items-center gap-2">
+                                    <Layers size={14} className="text-brand-accent-violet" />
+                                    {phase.name}
+                                  </h4>
+                                  <span className="text-[10px] font-semibold text-slate-400 bg-white/5 px-2 py-0.5 rounded-md">
+                                    {phase.sessions.length} session{phase.sessions.length === 1 ? '' : 's'}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border shrink-0 ${
+                                    isComplete
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                  }`}
+                                >
+                                  {liveBatches.length === 1
+                                    ? (isComplete ? 'Main Course ID set' : 'Main Course ID missing')
+                                    : `${mappedCount} / ${liveBatches.length} batches mapped`}
+                                </span>
+                              </div>
+
+                              {/* Main Course ID */}
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <label
+                                    className="text-[10px] text-slate-300 uppercase font-bold tracking-wide flex items-center gap-1.5"
+                                    title={mainBatch ? `Main Batch: ${mainBatch}` : 'Main Batch'}
+                                  >
+                                    <span>Main Course ID *</span>
+                                    {mainBatch && (
+                                      <span className="font-mono normal-case text-brand-accent-teal font-semibold">
+                                        · {mainBatch}
+                                      </span>
+                                    )}
+                                  </label>
+                                  {additionalBatches.length === 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedAdditionalCoursePhases(prev => ({
+                                          ...prev,
+                                          [phase.id]: !prev[phase.id]
+                                        }))
+                                      }
+                                      className="inline-flex items-center gap-1 text-[10px] font-bold text-brand-accent-teal hover:text-white transition-colors cursor-pointer"
+                                    >
+                                      {isAdditionalOpen && extraResolvedIds.filter(Boolean).length === 0 ? (
+                                        <>
+                                          <X size={11} />
+                                          Hide Additional
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Plus size={11} />
+                                          Add Additional Course IDs
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                                <input
+                                  type="text"
+                                  value={mainCourseVal}
+                                  onChange={(e) => updatePhaseMainCourseId(phase.id, e.target.value)}
+                                  placeholder={`Enter main Course ID for ${phase.name}`}
+                                  className={`w-full bg-white/5 border rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-4 transition-all text-slate-200 placeholder:text-slate-500 shadow-sm ${
+                                    !mainCourseVal
+                                      ? 'border-amber-500/40 focus:ring-amber-500/15 focus:border-amber-400'
+                                      : 'border-brand-border focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50'
+                                  }`}
+                                />
+                              </div>
+
+                              {/* Optional / Additional Course IDs Box */}
+                              {isAdditionalOpen && (
+                                <div className="space-y-3 p-3.5 rounded-xl bg-black/25 border border-brand-accent-teal/25">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label className="text-[10px] text-brand-accent-teal uppercase font-bold tracking-wide">
+                                      Additional Course IDs{additionalBatches.length > 0 ? ` (${additionalBatches.length} needed)` : ' (Optional)'}
+                                    </label>
+                                    {extraResolvedIds.filter(Boolean).length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => clearPhaseAdditionalCourseIds(phase.id)}
+                                        className="text-[10px] font-bold text-rose-400 hover:text-rose-300 transition-colors cursor-pointer"
+                                      >
+                                        Clear additional
+                                      </button>
+                                    )}
+                                  </div>
+                                  <textarea
+                                    rows={2}
+                                    value={additionalBoxValue}
+                                    onChange={(e) => updatePhaseAdditionalCourseIds(phase.id, e.target.value)}
+                                    onBlur={() => {
+                                      setAdditionalCourseInputs(prev => {
+                                        if (!(phase.id in prev)) return prev;
+                                        const next = { ...prev };
+                                        delete next[phase.id];
+                                        return next;
+                                      });
+                                    }}
+                                    placeholder={
+                                      additionalBatches.length > 0
+                                        ? `Paste additional Course IDs separated by commas or new lines (e.g. ${additionalBatches.map((_, i) => `course_id_${i + 2}`).join(', ')})`
+                                        : 'Paste additional Course IDs separated by commas, semicolons, or new lines'
+                                    }
+                                    className="w-full bg-white/5 border border-brand-border rounded-xl px-3 py-2 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-accent-teal/30 focus:border-brand-accent-teal/60 transition-all resize-y"
+                                  />
+
+                                  {additionalBatches.length > 0 ? (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                      {additionalBatches.map((batch, idx) => {
+                                        const cellVal = resolvedIds[idx + 1] ?? '';
+                                        const isMissing = !cellVal;
+                                        return (
+                                          <div key={`${phase.id}_${batch}`} className="space-y-1">
+                                            <label
+                                              className="text-[10px] text-slate-400 font-bold tracking-wide flex items-center gap-1.5 truncate"
+                                              title={`Additional Batch #${idx + 2}: ${batch}`}
+                                            >
+                                              <span className="text-brand-accent-teal font-mono shrink-0">#{idx + 2}</span>
+                                              <span className="truncate">{batch}</span>
+                                            </label>
+                                            <input
+                                              type="text"
+                                              value={cellVal}
+                                              onChange={(e) => updatePhaseCourseIdForBatch(batch, phase.id, e.target.value)}
+                                              placeholder={`Course ID for ${batch}`}
+                                              className={`w-full bg-white/5 border rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 transition-all text-slate-200 placeholder:text-slate-500 ${
+                                                isMissing
+                                                  ? 'border-amber-500/40 focus:ring-amber-500/15 focus:border-amber-400'
+                                                  : 'border-brand-border focus:ring-brand-accent-violet/20 focus:border-brand-accent-violet/50'
+                                              }`}
+                                            />
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : (
+                                    <p className="text-[10px] text-slate-400">
+                                      Tip: Click &ldquo;+ Add Additional Batch IDs&rdquo; above if you also want these paired with extra batches.
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+
+                              {previewCourseIds.length > 1 && (
+                                <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/30 border border-white/5 text-[11px]">
+                                  <span className="text-[10px] uppercase font-bold tracking-wider text-brand-accent-teal shrink-0">
+                                    CSV Course Cell:
+                                  </span>
+                                  <span className="font-mono text-slate-300 break-all">
+                                    {previewCourseIds.join(', ')}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Editable Titles & Drag-and-Drop Grouping */}
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
+                        <Layers size={16} className="text-brand-accent-violet" />
+                        Session Titles & Phase Grouping
+                      </h3>
+                      <button
+                        onClick={addPhase}
+                        className="flex items-center gap-1.5 text-xs font-bold text-brand-accent-teal hover:text-white transition-colors border border-brand-accent-teal/40 hover:bg-gradient-to-r from-brand-accent-violet to-brand-accent-teal border-none shadow-glow text-white px-3 py-1.5 rounded-lg shadow-sm cursor-pointer"
+                      >
+                        <Plus size={14} />
+                        Add Phase
+                      </button>
+                    </div>
+
                     <DndContext 
                       sensors={sensors}
                       collisionDetection={closestCenter}
                       onDragEnd={onDragEnd}
                     >
                       <SortableContext items={blueprint.phases.map(p => p.id)} strategy={rectSortingStrategy}>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-3 gap-6">
                           {blueprint.phases.map(phase => (
                             <SortablePhase 
                               key={phase.id} 
@@ -2949,7 +3898,8 @@ export default function App() {
                               onDeletePhase={deletePhase}
                               onRenamePhase={renamePhase}
                               onUpdatePhase={updatePhase}
-                              onUpdatePhaseTiming={updatePhaseDayConfigWithPopup}
+                              onUpdatePhaseTiming={(phaseId, dayVal, key, val, isPeriod) => updatePhaseDayConfigWithPopup(phaseId, dayVal, key, val, isPeriod)}
+                              onOpenDaysPopup={(phaseId, days) => setPhaseDaysPopup({ isOpen: true, phaseId, days })}
                             />
                           ))}
                         </div>
@@ -3663,6 +4613,22 @@ export default function App() {
               )}
 
               <div className="space-y-4">
+                {liveValidationError && (
+                  <div className="p-3.5 bg-amber-500/15 border border-amber-500/30 rounded-xl flex items-start justify-between gap-2.5 text-amber-200 text-xs">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                      <span className="font-medium leading-relaxed">{liveValidationError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLiveValidationError(null)}
+                      className="text-amber-400 hover:text-amber-200 cursor-pointer shrink-0"
+                      title="Dismiss"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
                 <div className="text-center">
                   <p className="text-xs text-slate-400 font-medium">
                     This will generate <span className={`font-bold ${sessionCount === 0 ? 'text-red-500' : 'text-slate-500'}`}>{sessionCount}</span> total sessions based on your current settings.
@@ -3772,30 +4738,45 @@ export default function App() {
                     </div>
                   </div>
                 {isGenerated && generatedSchedule.length > 0 && (
-                  <div className="flex gap-3">
-                    <button 
-                      onClick={copyToClipboard}
-                      className="flex items-center justify-center gap-2.5 bg-white/[0.1] text-slate-500 px-6 py-3 rounded-2xl text-xs font-bold hover:bg-white/20 hover:-translate-y-1 hover:shadow-glow-hover active:translate-y-0 transition-all border border-brand-border"
-                    >
-                      {isCopied ? (
-                        <>
-                          <Check size={16} className="text-emerald-500" />
-                          <span>Copied!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Clipboard size={16} />
-                          <span>Copy to Clipboard</span>
-                        </>
-                      )}
-                    </button>
-                    <button 
-                      onClick={downloadCSV}
-                      className="flex items-center justify-center gap-2.5 bg-gradient-to-r from-brand-accent-violet to-brand-accent-teal border-none shadow-glow text-white px-6 py-3 rounded-2xl text-xs font-bold hover:bg-indigo-700 hover:-translate-y-1 hover:shadow-glow-hover active:translate-y-0 transition-all shadow-lg shadow-indigo-100"
-                    >
-                      <Download size={16} />
-                      <span>Download CSV</span>
-                    </button>
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 flex-wrap">
+                    {/* Option for Global Description for CSV File */}
+                    <div className="flex items-center gap-2 bg-white/[0.04] border border-white/10 px-3 py-2 rounded-xl">
+                      <FileText size={14} className="text-brand-accent-teal shrink-0" />
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide shrink-0">CSV Description:</span>
+                      <input 
+                        type="text"
+                        value={blueprint.globalDescription || ''}
+                        onChange={(e) => updateLiveDescription(e.target.value)}
+                        placeholder="Enter description..."
+                        className="bg-transparent border-none text-xs font-semibold text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-0 p-0 w-44 md:w-52"
+                        title="Applied to all live session rows in the preview, copy, and CSV export"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <button 
+                        onClick={copyToClipboard}
+                        className="flex items-center justify-center gap-2.5 bg-white/[0.1] text-slate-300 px-5 py-3 rounded-2xl text-xs font-bold hover:bg-white/20 hover:-translate-y-1 hover:shadow-glow-hover active:translate-y-0 transition-all border border-brand-border cursor-pointer"
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check size={16} className="text-emerald-500" />
+                            <span>Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Clipboard size={16} />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                      <button 
+                        onClick={downloadCSV}
+                        className="flex items-center justify-center gap-2.5 bg-gradient-to-r from-brand-accent-violet to-brand-accent-teal border-none shadow-glow text-white px-5 py-3 rounded-2xl text-xs font-bold hover:bg-indigo-700 hover:-translate-y-1 hover:shadow-glow-hover active:translate-y-0 transition-all shadow-lg shadow-indigo-100 cursor-pointer"
+                      >
+                        <Download size={16} />
+                        <span>Download CSV</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -3873,37 +4854,48 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <div className="h-full overflow-y-auto custom-scrollbar">
+                    <div className="h-full overflow-y-auto overflow-x-auto custom-scrollbar">
                       <table className="w-full text-left border-collapse">
                         <thead className="sticky top-0 bg-black/40 border-b border-brand-border z-10">
                           <tr>
-                            <th className="px-6 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">#</th>
-                            <th className="px-6 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Title</th>
-                            <th className="px-6 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Category</th>
-                            <th className="px-6 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Course</th>
-                            <th className="px-6 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Batch</th>
-                            <th className="px-6 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Start Time (IST)</th>
-                            <th className="px-6 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">End Time (IST)</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">#</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 min-w-[240px]">Session Title</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 min-w-[160px]">Description</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Category</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 min-w-[150px]">Course</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 min-w-[150px]">Batch</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Start Time (IST)</th>
+                            <th className="px-5 py-5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">End Time (IST)</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-50">
                           {filteredList.map((item, index) => {
-                            const isLive = item.category === 'live-sessions-aig' || customLiveCategories.some(c => c.slug === item.category);
+                            const isLive = isLiveScheduleRow(item);
+                            const effectiveDesc = getEffectiveDescription(item);
                             return (
                               <tr key={index} className="hover:bg-white/5 transition-colors group">
-                                <td className="px-6 py-5 text-[11px] font-mono text-slate-500">{index + 1}</td>
-                                <td className="px-6 py-5 text-sm font-semibold text-slate-200 truncate max-w-[140px]" title={item.title}>{item.title || '-'}</td>
-                                <td className="px-6 py-5">
+                                <td className="px-5 py-4 text-[11px] font-mono text-slate-500">{index + 1}</td>
+                                <td className="px-5 py-4 min-w-[240px] max-w-[420px]" title={item.title}>
+                                  <div className="text-sm font-semibold text-slate-100 leading-snug break-words">
+                                    {item.title || '(Untitled Session)'}
+                                  </div>
+                                </td>
+                                <td className="px-5 py-4 min-w-[160px] max-w-[260px]" title={effectiveDesc}>
+                                  <div className={`text-xs leading-snug truncate ${effectiveDesc ? 'text-slate-300 font-medium' : 'text-slate-600 italic'}`}>
+                                    {effectiveDesc || '—'}
+                                  </div>
+                                </td>
+                                <td className="px-5 py-4 whitespace-nowrap">
                                   <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
                                     isLive ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
                                   }`}>
                                     {isLive ? 'Live Session' : 'Q&A'}
                                   </span>
                                 </td>
-                                <td className="px-6 py-5 text-sm font-medium text-slate-400">{item.course}</td>
-                                <td className="px-6 py-5 text-sm font-medium text-slate-400">{item.batch}</td>
-                                <td className="px-6 py-5 text-sm font-medium text-slate-500 whitespace-nowrap">{item.startTime}</td>
-                                <td className="px-6 py-5 text-sm font-medium text-slate-500 whitespace-nowrap">{item.endTime}</td>
+                                <td className="px-5 py-4 text-xs font-mono text-slate-300 min-w-[150px] max-w-[260px] break-words">{item.course}</td>
+                                <td className="px-5 py-4 text-xs font-mono text-slate-300 min-w-[150px] max-w-[260px] break-words">{item.batch}</td>
+                                <td className="px-5 py-4 text-sm font-medium text-slate-500 whitespace-nowrap">{item.startTime}</td>
+                                <td className="px-5 py-4 text-sm font-medium text-slate-500 whitespace-nowrap">{item.endTime}</td>
                               </tr>
                             );
                           })}
@@ -4132,7 +5124,7 @@ export default function App() {
                 <div className="flex items-center justify-between">
                   <h3 className="text-lg font-bold text-white flex items-center gap-2">
                     <Clock size={20} className="text-brand-accent-teal" />
-                    Apply Timings to All Days?
+                    Apply Timings to All Phases?
                   </h3>
                   <button 
                     onClick={() => setPhaseTimingPopup(null)}
@@ -4143,7 +5135,7 @@ export default function App() {
                 </div>
                 
                 <p className="text-xs text-slate-300">
-                  Would you like to apply these timings (<span className="text-brand-accent-teal font-bold">{phaseTimingPopup.startTime} - {phaseTimingPopup.endTime}</span>) to all active days in this Live Session phase?
+                  Would you like to apply these timings (<span className="text-brand-accent-teal font-bold">{phaseTimingPopup.startTime} - {phaseTimingPopup.endTime}</span>) to all active days across all Live Session phases?
                 </p>
 
                 <div className="flex gap-3 pt-2">
@@ -4151,13 +5143,63 @@ export default function App() {
                     onClick={() => setPhaseTimingPopup(null)}
                     className="flex-1 bg-white/5 hover:bg-white/10 text-slate-300 py-3 rounded-xl text-xs font-bold transition-all border border-brand-border"
                   >
-                    Only This Day
+                    Only This Phase
                   </button>
                   <button 
                     onClick={handleApplyPhaseTimingToAll}
                     className="flex-1 bg-gradient-to-r from-brand-accent-violet to-brand-accent-teal hover:opacity-90 text-white py-3 rounded-xl text-xs font-bold transition-all shadow-glow"
                   >
-                    Apply to Phase Days
+                    Apply to All Phases
+                  </button>
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {phaseDaysPopup?.isOpen && (
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+            >
+              <motion.div 
+                initial={{ scale: 0.95, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.95, opacity: 0 }}
+                className="bg-brand-surface w-full max-w-md rounded-3xl p-6 border border-brand-border shadow-2xl relative space-y-6"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                    <CalendarDays size={20} className="text-brand-accent-teal" />
+                    Apply Days to All Phases?
+                  </h3>
+                  <button 
+                    onClick={() => setPhaseDaysPopup(null)}
+                    className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+                
+                <p className="text-xs text-slate-300">
+                  Would you like to apply these active days to all Live Session phases?
+                </p>
+
+                <div className="flex gap-3 pt-2">
+                  <button 
+                    onClick={() => setPhaseDaysPopup(null)}
+                    className="flex-1 bg-white/5 hover:bg-white/10 text-slate-300 py-3 rounded-xl text-xs font-bold transition-all border border-brand-border"
+                  >
+                    Only This Phase
+                  </button>
+                  <button 
+                    onClick={handleApplyDaysToAll}
+                    className="flex-1 bg-gradient-to-r from-brand-accent-violet to-brand-accent-teal hover:opacity-90 text-white py-3 rounded-xl text-xs font-bold transition-all shadow-glow"
+                  >
+                    Apply to All Phases
                   </button>
                 </div>
               </motion.div>
